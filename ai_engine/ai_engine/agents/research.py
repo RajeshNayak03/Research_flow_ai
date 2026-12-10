@@ -1,4 +1,4 @@
-"""LangGraph research workflow: plan -> retrieve -> synthesize -> verify -> (bounded loop) -> report."""
+"""LangGraph research workflow: plan -> discover -> retrieve -> synthesize -> verify -> (bounded loop) -> report."""
 import json
 from typing import Callable, TypedDict
 
@@ -55,7 +55,8 @@ def propose_plan(question: str) -> list[str]:
         return []
 
 
-def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None):
+def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None,
+                discover: Callable[[str], dict] | None = None):
     def check():
         # shortcut: cancel lands between steps; a model call already running finishes first.
         if cancel is not None and cancel.is_set():
@@ -69,6 +70,25 @@ def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None):
             subs = propose_plan(s["question"])
         emit({"type": "plan", "subquestions": subs})
         return {"queries": [s["question"], *subs], "loops": 0, "passages": {}}
+
+    def find_sources(s: State):
+        """Source-discovery tool: fetch papers/web results for each query into the project (when enabled)."""
+        check()
+        if discover is None:
+            return {}
+        emit({"type": "status", "step": "discover", "message": "Searching papers and the web"})
+        new: list[str] = []
+        for q in s["queries"]:
+            check()
+            found = discover(q)
+            new += found["doc_ids"]
+            failed = f" ({', '.join(found['errors'])} unavailable)" if found["errors"] else ""
+            emit({"type": "sources", "query": q, "added": len(found["doc_ids"]), "titles": found["titles"][:5],
+                  "counts": found["counts"], "errors": found["errors"]})
+            emit({"type": "status", "step": "discover",
+                  "message": f"Added {len(found['doc_ids'])} new source(s) for \"{q[:80]}\"{failed}"})
+        # A run limited to chosen documents still searches the sources it just fetched.
+        return {"doc_ids": [*s["doc_ids"], *new]} if s.get("doc_ids") else {}
 
     def retrieve(s: State):
         check()
@@ -124,15 +144,16 @@ def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None):
         return END
 
     g = StateGraph(State)
-    for name, fn in [("plan", plan), ("retrieve", retrieve), ("synthesize", synthesize),
+    for name, fn in [("plan", plan), ("discover", find_sources), ("retrieve", retrieve), ("synthesize", synthesize),
                      ("verify", verify), ("refine", refine)]:
         g.add_node(name, fn)
     g.set_entry_point("plan")
-    g.add_edge("plan", "retrieve")
+    g.add_edge("plan", "discover")
+    g.add_edge("discover", "retrieve")
     g.add_edge("retrieve", "synthesize")
     g.add_edge("synthesize", "verify")
     g.add_conditional_edges("verify", route, {"refine": "refine", END: END})
-    g.add_edge("refine", "retrieve")
+    g.add_edge("refine", "discover")
     return g.compile()
 
 
@@ -156,7 +177,7 @@ def report(state: State) -> dict:
         "citations": [c for c in r["citations"] if c["evidence_id"] in used],
         "limitations": [f"Removed, could not be verified ({c['reason']}): {c['text']}" for c in dropped]
         + [f"Not independently verified: {c['text']}" for c in unverified]
-        + (["No passage in this project's sources answered the question."] if status == "insufficient_evidence" else []),
+        + (["No passage in the searched sources answered the question."] if status == "insufficient_evidence" else []),
         "loops": state.get("loops", 0),
         "model": r.get("model"),
     }

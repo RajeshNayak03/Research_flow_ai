@@ -12,7 +12,7 @@ OPENALEX = {"results": [{"title": "RAG for NLP", "publication_year": 2020, "doi"
                          "abstract_inverted_index": {"Retrieval": [0], "helps": [1]},
                          "primary_location": {"landing_page_url": "https://x.org/a",
                                               "source": {"display_name": "NeurIPS"}}}]}
-CROSSREF = {"message": {"items": [{"title": ["RAG for NLP"], "DOI": "10.1/abc", "URL": "https://doi.org/10.1/abc",
+CROSSREF = {"message": {"items": [{"title": ["RAG for NLP"], "type": "journal-article", "DOI": "10.1/abc", "URL": "https://doi.org/10.1/abc",
                                    "issued": {"date-parts": [[2020, 5]]}, "author": [{"given": "P.", "family": "Lewis"}],
                                    "abstract": "<jats:p>Retrieval helps.</jats:p>", "container-title": ["NeurIPS"],
                                    "is-referenced-by-count": 12}]}}
@@ -30,11 +30,12 @@ def fake_http(monkeypatch):
         body = {"openalex": OPENALEX, "crossref": CROSSREF, "semanticscholar": S2}
         for k, v in body.items():
             if k in url:
-                return NS(json=lambda v=v: v, raise_for_status=lambda: None)
+                return NS(json=lambda v=v: v, raise_for_status=lambda: None, status_code=200, headers={})
         if "arxiv" in url:
-            return NS(text=ARXIV, raise_for_status=lambda: None)
+            return NS(text=ARXIV, raise_for_status=lambda: None, status_code=200, headers={})
         raise httpx.ConnectError("blocked")
     monkeypatch.setattr(httpx, "get", get)
+    monkeypatch.setattr(academic, "_GAP", {})  # no rate-limit sleeps offline
 
     def web_blocked(q, limit):  # ddgs uses its own HTTP client, so fake it here too
         raise httpx.ConnectError("blocked")
@@ -64,3 +65,33 @@ def test_search_merges_by_doi_and_reports_failures():
     merged = [r for r in out["results"] if r["doi"] == "10.1/abc"]
     assert len(merged) == 1 and merged[0]["source"] == "openalex" and merged[0]["citations"] == 9
     assert len(out["results"]) == 2
+
+
+def test_open_access_pdf_and_peer_review_fields(monkeypatch):
+    oa = {"results": [{**OPENALEX["results"][0], "best_oa_location": {"is_oa": True, "pdf_url": "https://x.org/a.pdf",
+                                                                        "license": "cc-by"},
+                       "primary_location": {"landing_page_url": "https://x.org/a",
+                                            "source": {"display_name": "NeurIPS", "type": "conference"}}}]}
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: NS(json=lambda: oa, raise_for_status=lambda: None,
+                                                           status_code=200, headers={}))
+    r = academic.openalex("rag")[0]
+    assert (r["pdf_url"], r["license"], r["peer_reviewed"]) == ("https://x.org/a.pdf", "cc-by", True)
+
+
+def test_arxiv_links_its_open_pdf_and_is_not_peer_reviewed():
+    r = academic.arxiv("rag")[0]
+    assert r["pdf_url"] == "http://arxiv.org/pdf/2005.11401v4" and r["peer_reviewed"] is False
+
+
+def test_published_version_marks_merged_record_peer_reviewed(monkeypatch):
+    monkeypatch.setitem(academic.PROVIDERS, "arxiv", lambda q, limit: [academic._rec(
+        "arxiv", "RAG for NLP", doi="10.1/abc", is_preprint=True)])
+    out = academic.search("rag", providers=["arxiv", "crossref"])
+    assert out["results"][0]["peer_reviewed"] is True and out["results"][0]["is_preprint"] is False
+
+
+def test_rate_limited_request_is_retried_once(monkeypatch):
+    replies = [NS(status_code=429, headers={"retry-after": "0"}), NS(json=lambda: OPENALEX, raise_for_status=lambda: None,
+                                                                     status_code=200, headers={})]
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: replies.pop(0))
+    assert academic.openalex("rag")[0]["doi"] == "10.1/abc" and not replies

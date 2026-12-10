@@ -37,9 +37,12 @@ def ingest_document(project_id: str, doc_id: str, path: str, title: str | None =
     from pathlib import Path
 
     pages = parse(path)
-    chunks = chunk_pages(pages)
-    store, _ = _engine()
-    n = store.add(project_id, doc_id, title or Path(path).name, chunks)
+    return ingest_pages(project_id, doc_id, title or Path(path).name, pages)
+
+
+def ingest_pages(project_id: str, doc_id: str, title: str, pages: list) -> dict:
+    """Index already-extracted pages (fetched papers and web results from source discovery)."""
+    n = _engine()[0].add(project_id, doc_id, title, chunk_pages(pages))
     return {"doc_id": doc_id, "pages": len(pages), "chunks": n}
 
 
@@ -91,20 +94,23 @@ def plan_research(question: str) -> list[str]:
 
 def run_research(project_id: str, question: str, on_event: Callable[[dict], None] | None = None,
                  max_loops: int = 2, allow_cloud: bool = False, doc_ids: list[str] | None = None,
-                 subquestions: list[str] | None = None, cancel=None) -> dict:
+                 subquestions: list[str] | None = None, cancel=None,
+                 discover: Callable[[str], dict] | None = None) -> dict:
     """Deep research: plan (or use the approved subquestions), retrieve per sub-question, synthesize,
-    verify claims, retry weak claims (bounded). cancel: a threading.Event; raises Cancelled once set."""
+    verify claims, retry weak claims (bounded). cancel: a threading.Event; raises Cancelled once set.
+    discover(query) -> {"doc_ids", "titles", "counts", "errors"}: optional source-discovery tool that ingests
+    papers/web results for a query into this project before retrieval (see backend/app/discover.py)."""
     store, reranker = _engine()
     emit = on_event or (lambda e: None)
-    graph = build_graph(store, reranker, emit, cancel)
-    # recursion_limit backs up max_loops: 5 nodes per loop plus slack.
+    graph = build_graph(store, reranker, emit, cancel, discover)
+    # recursion_limit backs up max_loops: 6 nodes per loop plus slack.
     state = graph.invoke({"project_id": project_id, "question": question, "doc_ids": doc_ids,
                           "allow_cloud": allow_cloud, "max_loops": max_loops, "subquestions": subquestions},
-                         {"recursion_limit": 6 * (max_loops + 2)})
+                         {"recursion_limit": 7 * (max_loops + 2)})
     result = report(state)
     emit({"type": "done", "status": result["status"]})
     return result
 
 
-__all__ = ["Cancelled", "IngestError", "configure", "ingest_document", "delete_document", "search", "answer",
+__all__ = ["Cancelled", "IngestError", "configure", "ingest_document", "ingest_pages", "delete_document", "search", "answer",
            "answer_stream", "plan_research", "run_research"]

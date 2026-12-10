@@ -20,7 +20,7 @@ export interface SourceDoc {
   venue: string;
   doi?: string;
   url?: string;
-  kind: "pdf" | "docx" | "txt" | "url" | "csv";
+  kind: "pdf" | "docx" | "txt" | "url" | "csv" | "paper" | "web";
   sourceType: "Peer-reviewed" | "Preprint" | "Report" | "Web" | "Dataset" | "Upload";
   status: DocStatus;
   sizeKb: number;

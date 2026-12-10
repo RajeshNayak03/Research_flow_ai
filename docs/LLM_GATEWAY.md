@@ -22,7 +22,7 @@ Embeddings and reranking are not here: the backend/RAG threads run `bge-m3` loca
 | `private=True, allow_cloud=True` (project setting) | Gemini, then local Qwen |
 | no `GEMINI_API_KEY` | local Qwen only |
 
-Gemini gets `CLOUD_RETRIES` (default 2) LiteLLM retries with backoff on 429/5xx/timeouts, then the gateway
+Gemini gets `CLOUD_RETRIES` (default 1) LiteLLM retries with backoff on 429/5xx/timeouts, then the gateway
 falls back to Qwen. A stream only falls back before its first token; after that it raises, so two models'
 text is never spliced together. If every model fails: `ModelUnavailable` with one reason per model.
 
@@ -80,7 +80,7 @@ instead of raising, so the run log can say what was and wasn't searched.
 | `CLOUD_LIGHT_MODEL` | `gemini/gemini-flash-lite-latest` |
 | `LOCAL_MODEL` | `ollama_chat/qwen3:8b` (exact name from `ollama list`; keep the `ollama_chat/` prefix, `ollama/` breaks JSON mode in litellm) |
 | `OLLAMA_BASE` | `http://localhost:11434` |
-| `CLOUD_TIMEOUT` / `LOCAL_TIMEOUT` / `CLOUD_RETRIES` | `60` / `180` seconds / `2` |
+| `CLOUD_TIMEOUT` / `LOCAL_TIMEOUT` / `CLOUD_RETRIES` | `20` / `180` seconds / `1` |
 | `CONTACT_EMAIL` | optional, sent to OpenAlex/Crossref for their polite pool |
 | `SEMANTIC_SCHOLAR_API_KEY` | optional; without it the shared public limit applies |
 

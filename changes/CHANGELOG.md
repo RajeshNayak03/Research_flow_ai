@@ -4,6 +4,10 @@ Newest first. Every change to the project folder or repository is listed here.
 
 ## 2026-12-10
 
+### CR-0014 — First real run, Gemini test, faster cloud fallback
+
+Phase 2 ran end to end on the laptop: real Qwen 2.5 7B document answers with correct page citations (PR #4 fixes), and real Gemini answers with fallback to Qwen on Google 503s. Cloud timeout/retries lowered so an overloaded Gemini falls back in ~40s (D-40). `.env.example` now matches the laptop's Qwen model.
+
 ### CR-0013 — Main workflow file saved
 
 Owner named `ResearchFlow_AI_WORKFLOW.md` the main workflow file (D-39). Byte-identical to the version audited in CR-0012 and to the copy inside `docs/WORKFLOW.md`, so the audit stands unchanged.

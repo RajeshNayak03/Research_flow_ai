@@ -4,6 +4,22 @@ Newest first. Every change to the project folder or repository is listed here.
 
 ## 2026-12-10
 
+### CR-0009 — Phase 2 backend and API (branch `claude/project-thread-n2je9p`)
+
+Owner answered the CR-0008 questions (D-31, D-34, D-36, D-37) and asked to build Phase 2 in parallel threads. This record covers the backend/API thread.
+
+| Action | From | To |
+|---|---|---|
+| Added | — | `backend/` FastAPI app: accounts (one per email), projects, PDF/DOCX/TXT upload with page-exact chunks, cited answers over SSE, model routing (Gemini → local Qwen, uploads local-only by default), usage; 11 API tests |
+| Added | — | `docs/API_CONTRACT.md` |
+| Updated | `frontend/` | login, sign-up, projects, sources, document viewer, composer, quick/document answers and usage use the real API; other modes stay labelled samples until Phase 3 |
+| Added | — | `changes/2026-12-10_08_phase2-proposal.md` (CR-0008) |
+| Updated | `changes/DECISIONS.md` | D-31 to D-38 |
+
+### CR-0008 — Phase 2 proposal
+
+Model gateway and privacy routing, Phase 2 scope and decisions D-31 to D-38. See `2026-12-10_08_phase2-proposal.md`.
+
 ### CR-0007 — LLM decision changed to the Gemini free tier
 
 The owner chose the Google Gemini API (free tier) as the main LLM because the budget is $0. Local Qwen 7B/8B via Ollama stays as the fallback, and BGE embeddings and reranker run locally, all behind LiteLLM.

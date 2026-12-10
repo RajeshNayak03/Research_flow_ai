@@ -38,7 +38,7 @@ api = APIRouter(prefix="/api/v1")
 # ---------- schemas ----------
 class Register(BaseModel):
     email: EmailStr
-    password: str = Field(min_length=8, max_length=128)
+    password: str = Field(min_length=10, max_length=128)
     name: str = Field(default="", max_length=100)
 
 

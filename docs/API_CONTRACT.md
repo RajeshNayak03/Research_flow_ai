@@ -13,7 +13,7 @@ OpenAPI: `GET /openapi.json`, interactive docs at `/docs`.
 ## Accounts (one account per email; logging in with the same email continues that account)
 | Method | Path | Body | Result |
 |---|---|---|---|
-| POST | /auth/register | `{email, password (8–128), name?}` | 201 user, sets cookie; 409 if email exists |
+| POST | /auth/register | `{email, password (10–128), name?}` | 201 user, sets cookie; 409 if email exists |
 | POST | /auth/login | `{email, password}` | 200 user, sets cookie; 401 wrong email/password |
 | POST | /auth/logout | — | 204 |
 | GET | /me | — | user `{id, email, name, created_at}` |

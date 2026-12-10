@@ -5,9 +5,10 @@ import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { Eye, EyeOff, LogIn, Mail } from "lucide-react";
+import { Eye, EyeOff } from "lucide-react";
 import { Button, Card, Field, inputCls } from "@/components/ui";
 import { useApp } from "@/lib/store";
+import { login, register as registerUser } from "@/lib/api";
 
 type Kind = "login" | "signup" | "recover";
 
@@ -22,26 +23,29 @@ const schemas = {
 const copy = {
   login: { title: "Sign in", cta: "Sign in", alt: <>New here? <Link className="text-primary underline" href="/signup">Create an account</Link></> },
   signup: { title: "Create your account", cta: "Create account", alt: <>Already have an account? <Link className="text-primary underline" href="/login">Sign in</Link></> },
-  recover: { title: "Reset your password", cta: "Send reset link", alt: <Link className="text-primary underline" href="/login">Back to sign in</Link> },
+  recover: { title: "Reset your password", cta: "", alt: <Link className="text-primary underline" href="/login">Back to sign in</Link> },
 };
 
 export function AuthForm({ kind }: { kind: Kind }) {
   const router = useRouter();
   const signIn = useApp((s) => s.set);
-  const [sent, setSent] = useState(false);
+  const [serverError, setServerError] = useState("");
   const [showPw, setShowPw] = useState(false);
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<Record<string, string>>({
     resolver: zodResolver(schemas[kind] as z.ZodObject<Record<string, z.ZodString>>),
   });
 
-  const onSubmit = async () => {
-    await new Promise((r) => setTimeout(r, 500)); // mock network call; real auth arrives in Phase 2
-    if (kind === "recover") return setSent(true);
+  const onSubmit = async (v: Record<string, string>) => {
+    setServerError("");
+    try {
+      if (kind === "signup") await registerUser(v.name, v.email, v.password);
+      else await login(v.email, v.password);
+    } catch (e) {
+      return setServerError((e as Error).message);
+    }
     signIn({ signedIn: true });
     router.push(kind === "signup" ? "/onboarding" : "/app");
   };
-
-  const social = () => { signIn({ signedIn: true }); router.push("/app"); };
   const err = (k: string) => errors[k]?.message as string | undefined;
 
   return (
@@ -52,10 +56,10 @@ export function AuthForm({ kind }: { kind: Kind }) {
         </Link>
         <Card>
           <h1 className="text-2xl font-semibold">{copy[kind].title}</h1>
-          <p className="mt-1 text-sm text-muted">Development preview: any details work and nothing leaves your browser. Real sign-in arrives in Phase 2.</p>
-          {sent ? (
+          <p className="mt-1 text-sm text-muted">One account per email. Signing in again with the same email continues your projects and documents.</p>
+          {kind === "recover" ? (
             <p role="status" className="mt-5 rounded-lg bg-surface-2 p-3 text-sm">
-              If an account exists for that email, a reset link is on its way. (In Phase 2 this goes through the local mail catcher.)
+              Password reset by email is not available yet (planned for Phase 4). This runs on your own computer, so nothing is sent anywhere.
             </p>
           ) : (
             <form onSubmit={handleSubmit(onSubmit)} noValidate className="mt-5 flex flex-col gap-4">
@@ -67,7 +71,7 @@ export function AuthForm({ kind }: { kind: Kind }) {
               <Field label="Email" hint={err("email")}>
                 <input className={inputCls} type="email" autoComplete="email" aria-invalid={!!err("email")} {...register("email")} />
               </Field>
-              {kind !== "recover" && (
+              {(
                 <Field label="Password" hint={err("password") ?? (kind === "signup" ? "At least 10 characters." : undefined)}>
                   <span className="relative flex">
                     <input className={`${inputCls} flex-1 pr-11`} type={showPw ? "text" : "password"} autoComplete={kind === "login" ? "current-password" : "new-password"} aria-invalid={!!err("password")} {...register("password")} />
@@ -78,17 +82,9 @@ export function AuthForm({ kind }: { kind: Kind }) {
                 </Field>
               )}
               {kind === "login" && <Link href="/recover" className="-mt-2 self-end text-xs text-primary underline">Forgot password?</Link>}
+              {serverError && <p role="alert" className="text-sm text-danger">{serverError}</p>}
               <Button type="submit" disabled={isSubmitting}>{isSubmitting ? "Please wait…" : copy[kind].cta}</Button>
             </form>
-          )}
-          {kind !== "recover" && !sent && (
-            <>
-              <div className="my-4 flex items-center gap-3 text-xs text-muted"><span className="h-px flex-1 bg-line" />or<span className="h-px flex-1 bg-line" /></div>
-              <div className="grid gap-2">
-                <Button variant="secondary" onClick={social}><Mail className="size-4" /> Continue with Google</Button>
-                <Button variant="secondary" onClick={social}><LogIn className="size-4" /> Continue with GitHub</Button>
-              </div>
-            </>
           )}
         </Card>
         <p className="mt-4 text-center text-sm text-muted">{copy[kind].alt}</p>

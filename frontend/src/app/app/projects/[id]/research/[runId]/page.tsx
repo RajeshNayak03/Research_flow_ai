@@ -7,8 +7,11 @@ import {
 } from "lucide-react";
 import { Badge, Button, ButtonLink, Card, StateView, Tabs, Toast, VerdictBadge, cx, inputCls } from "@/components/ui";
 import { EvidencePanel } from "@/components/EvidencePanel";
+import { LiveAnswer } from "@/components/LiveAnswer";
+import { useQuery } from "@tanstack/react-query";
+import { getDocuments, getProject } from "@/lib/api";
 import { buildRunEvents, deriveTasks, playRun, type TaskState } from "@/lib/mock-api";
-import { findPassage, pickResult, PROJECTS, type CannedResult } from "@/lib/mock-data";
+import { findPassage, pickResult, type CannedResult } from "@/lib/mock-data";
 import { modeById } from "@/lib/modes";
 import { useApp, type Session } from "@/lib/store";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -262,13 +265,16 @@ export default function RunPage() {
   const [passage, setPassage] = useState<string | null>(null);
   const events = useMemo(() => (session ? buildRunEvents(session.plan, modeById(session.mode).needsPlan ? 1 : undefined) : []), [session?.plan, session?.mode]);
   const result = useMemo(() => pickResult(session?.question ?? ""), [session?.question]);
+  const { data: project } = useQuery({ queryKey: ["project", projectId], queryFn: () => getProject(projectId) });
+  const docs = useQuery({ queryKey: ["documents", projectId], queryFn: () => getDocuments(projectId) });
 
   if (!hydrated) return <StateView state="loading" />;
   if (!session) {
     return <StateView state="denied" action={<ButtonLink href="/app/research/new" variant="secondary">Start a new research task</ButtonLink>} />;
   }
-  const project = PROJECTS.find((p) => p.id === projectId);
   const mode = modeById(session.mode);
+  const live = session.mode === "quick" || session.mode === "document"; // real backend in Phase 2; other modes stay scripted until 3A
+  const names = session.attachments.map((a) => docs.data?.find((d) => d.id === a)?.title ?? a);
 
   return (
     <div className="-mx-4 -my-6 flex md:-mx-8">
@@ -276,32 +282,33 @@ export default function RunPage() {
         <div className="mx-auto flex max-w-3xl flex-col gap-5">
           <header>
             <div className="flex flex-wrap items-center gap-2 text-sm text-muted">
-              <Badge>{mode.label}</Badge><Badge>{session.filters.sourceScope}</Badge>
+              <Badge>{mode.label}</Badge>{!live && <Badge>{session.filters.sourceScope}</Badge>}
               <span>{project?.name ?? "Project"}</span><span>·</span><time dateTime={session.createdAt}>{new Date(session.createdAt).toLocaleString()}</time>
               <Badge className="capitalize">{session.status}</Badge>
             </div>
             <h1 className="mt-2 text-2xl font-semibold leading-snug">{session.question}</h1>
             {(session.attachments.length > 0 || session.urls.length > 0) && (
-              <p className="mt-2 text-sm text-muted">Sources added: {[...session.attachments, ...session.urls].join(" · ")}</p>
+              <p className="mt-2 text-sm text-muted">Sources selected: {[...names, ...session.urls].join(" · ")}</p>
             )}
           </header>
 
-          {session.status === "planning" && <PlanReview session={session} />}
-          {(session.status === "running" || session.status === "completed") && <Timeline session={session} events={events} />}
-          {session.status === "completed" && <Answer session={session} result={result} onCite={setPassage} active={passage} />}
-          {session.status === "cancelled" && (
+          {live && <LiveAnswer session={session} />}
+          {!live && session.status === "planning" && <PlanReview session={session} />}
+          {!live && (session.status === "running" || session.status === "completed") && <Timeline session={session} events={events} />}
+          {!live && session.status === "completed" && <Answer session={session} result={result} onCite={setPassage} active={passage} />}
+          {!live && session.status === "cancelled" && (
             <StateView state="cancelled" action={
               <Button variant="secondary" onClick={() => update(session.id, { status: mode.needsPlan ? "planning" : "running", lastEventId: 0 })}>
                 <RotateCcw className="size-4" /> {mode.needsPlan ? "Back to plan" : "Run again"}
               </Button>} />
           )}
-          {session.status === "completed" && result.claims.some((c) => c.verdict !== "supported") && (
+          {!live && session.status === "completed" && result.claims.some((c) => c.verdict !== "supported") && (
             <p className="flex items-center gap-2 text-sm text-warn"><TriangleAlert className="size-4" /> Some claims are mixed, contradicted or lack evidence — see Verified claims.</p>
           )}
           <p className="text-sm text-muted"><Link href={`/app/projects/${projectId}`} className="underline">Back to project</Link></p>
         </div>
       </div>
-      {session.status === "completed" && <EvidencePanel passageId={passage} claims={result.claims} projectId={projectId} onClose={() => setPassage(null)} />}
+      {!live && session.status === "completed" && <EvidencePanel passageId={passage} claims={result.claims} projectId={projectId} onClose={() => setPassage(null)} />}
     </div>
   );
 }

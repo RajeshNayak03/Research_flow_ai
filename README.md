@@ -1,7 +1,7 @@
 # ResearchFlow AI
 
 Evidence-grounded agentic AI research platform (personal portfolio project).
-**Status:** Phase 1 (frontend with labelled sample data) complete; Phase 2 (backend + LLM API) next.
+**Status:** Phase 1 (frontend) complete; Phase 2 (backend, model gateway, basic RAG) in progress.
 
 ## Folder layout
 
@@ -17,7 +17,8 @@ Research_flow_ai/   (local folder: research_/)
       TECH_STACK_PROMPT.md
       SYSTEM_REQUIREMENTS_PROMPT.md
       USER_REQUIREMENTS_PROMPT.md
-  frontend/                  Phase 1 Next.js application (see frontend/README.md)
+  frontend/                  Next.js application (see frontend/README.md)
+  backend/                   Phase 2 FastAPI API (see backend/README.md; contract in docs/API_CONTRACT.md)
   changes/                   every change, decision and planning record
     README.md  CHANGELOG.md  DECISIONS.md
     2026-12-10_01_gap-analysis.md
@@ -29,6 +30,10 @@ Research_flow_ai/   (local folder: research_/)
 ```
 
 Later phases add `backend/`, `ai_engine/`, `ingestion/`, `workers/`, `evaluation/`, `infrastructure/` and `tests/` when approved (layout from `docs/PROJECT_OVERVIEW.md` §25).
+
+## Run the backend
+
+See `backend/README.md` (Python 3.11+, Ollama for local models; no Docker needed).
 
 ## Run the frontend
 

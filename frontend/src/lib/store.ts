@@ -2,6 +2,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { ModeId } from "./mock-data";
+import type { ChatResult } from "./api";
 
 export type Theme = "light" | "dark" | "system";
 export type TextSize = "sm" | "md" | "lg";
@@ -13,11 +14,14 @@ export interface ResearchFilters {
 
 export interface Session {
   id: string; question: string; mode: ModeId; projectId: string; createdAt: string;
-  status: "planning" | "running" | "completed" | "cancelled";
+  status: "planning" | "running" | "completed" | "cancelled" | "failed";
   plan: string[]; filters: ResearchFilters; attachments: string[]; urls: string[];
   /** Last scripted event applied — like SSE Last-Event-ID, so a run resumes after navigating away. */
   lastEventId?: number;
   feedback?: "up" | "down";
+  /** Real answer from POST /chat (quick and document modes). */
+  result?: ChatResult;
+  error?: string;
 }
 
 export interface SavedReport { html: string; savedAt: string; versions: { at: string; html: string }[] }

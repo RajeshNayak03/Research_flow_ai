@@ -1,0 +1,25 @@
+[project]
+name = "ai_engine"
+version = "0.1.0"
+description = "ResearchFlow AI: ingestion, hybrid retrieval, cited answers and research agents"
+requires-python = ">=3.11"
+dependencies = [
+  "pymupdf>=1.24",
+  "python-docx>=1.1",
+  "qdrant-client>=1.12",
+  "rank-bm25>=0.2.2",
+  "langgraph>=0.2",
+  "numpy",
+]
+
+[project.optional-dependencies]
+# Real models. Install torch with CUDA first on the GPU laptop (see README).
+models = ["sentence-transformers>=3.0"]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["ai_engine*"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"

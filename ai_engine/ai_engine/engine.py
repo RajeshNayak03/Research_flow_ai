@@ -1,0 +1,103 @@
+"""Public entry points the backend calls. One process-wide Store (embedded Qdrant allows one client)."""
+import threading
+from typing import Callable, Iterator
+
+from . import config
+from .agents.research import build_graph, report
+from .ingestion import IngestError, chunk_pages, parse
+from .rag.answer import generate, relevant
+from .rag.citations import label
+from .rag.rewrite import rewrite_query
+from .retrieval.hybrid import hybrid_search
+
+_store = _reranker = None
+_init_lock = threading.Lock()
+
+
+def configure(store=None, reranker=None) -> None:
+    """Inject a store/reranker (tests, evaluation). Without this, BGE models + on-disk Qdrant are used."""
+    global _store, _reranker
+    _store, _reranker = store, reranker
+
+
+def _engine():
+    global _store, _reranker
+    with _init_lock:
+        if _store is None:
+            from .retrieval.models import BGEEmbedder, BGEReranker
+            from .retrieval.store import Store
+
+            config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+            _store, _reranker = Store(BGEEmbedder()), BGEReranker()
+    return _store, _reranker
+
+
+def ingest_document(project_id: str, doc_id: str, path: str, title: str | None = None) -> dict:
+    """Parse, chunk, embed and index one file. Re-ingesting the same doc_id replaces it."""
+    from pathlib import Path
+
+    pages = parse(path)
+    chunks = chunk_pages(pages)
+    store, _ = _engine()
+    n = store.add(project_id, doc_id, title or Path(path).name, chunks)
+    return {"doc_id": doc_id, "pages": len(pages), "chunks": n}
+
+
+def delete_document(project_id: str, doc_id: str) -> None:
+    _engine()[0].delete(project_id, doc_id)
+
+
+def _public(p: dict) -> dict:
+    keep = ("evidence_id", "doc_id", "title", "page", "text", "char_start", "char_end", "score")
+    return {k: p.get(k) for k in keep if k in p}
+
+
+def search(project_id: str, query: str, k: int = config.FINAL_K, doc_ids: list[str] | None = None,
+           rewrite: bool = False) -> list[dict]:
+    store, reranker = _engine()
+    queries = rewrite_query(query) if rewrite else [query]
+    return [_public(p) for p in label(hybrid_search(store, reranker, project_id, queries, k, doc_ids))]
+
+
+def answer(project_id: str, question: str, allow_cloud: bool = False,
+           doc_ids: list[str] | None = None) -> dict:
+    """Quick answer: rewrite -> hybrid search -> rerank -> cited answer. status: answered | uncited | insufficient_evidence."""
+    store, reranker = _engine()
+    evidence = label(relevant(hybrid_search(store, reranker, project_id, rewrite_query(question),
+                                            doc_ids=doc_ids)))
+    return generate(question, evidence, allow_cloud)
+
+
+def answer_stream(project_id: str, question: str, allow_cloud: bool = False,
+                  doc_ids: list[str] | None = None) -> Iterator[dict]:
+    """Event generator for SSE: evidence, model, delta, done."""
+    store, reranker = _engine()
+    evidence = label(relevant(hybrid_search(store, reranker, project_id, rewrite_query(question),
+                                            doc_ids=doc_ids)))
+    yield {"type": "evidence", "items": [_public(e) for e in evidence]}
+    result = generate(question, evidence, allow_cloud)
+    yield {"type": "model", **(result["model"] or {})}
+    # shortcut: the answer is sent as one delta after citation checks, so no unchecked citation
+    # ever reaches the screen. Token streaming would need checking markers as they arrive.
+    if result["answer"]:
+        yield {"type": "delta", "text": result["answer"]}
+    yield {"type": "done", **result}
+
+
+def run_research(project_id: str, question: str, on_event: Callable[[dict], None] | None = None,
+                 max_loops: int = 2, allow_cloud: bool = False, doc_ids: list[str] | None = None) -> dict:
+    """Deep research: plan, retrieve per sub-question, synthesize, verify claims, retry weak claims (bounded)."""
+    store, reranker = _engine()
+    emit = on_event or (lambda e: None)
+    graph = build_graph(store, reranker, emit)
+    # recursion_limit backs up max_loops: 5 nodes per loop plus slack.
+    state = graph.invoke({"project_id": project_id, "question": question, "doc_ids": doc_ids,
+                          "allow_cloud": allow_cloud, "max_loops": max_loops},
+                         {"recursion_limit": 6 * (max_loops + 2)})
+    result = report(state)
+    emit({"type": "done", "status": result["status"]})
+    return result
+
+
+__all__ = ["IngestError", "configure", "ingest_document", "delete_document", "search", "answer",
+           "answer_stream", "run_research"]

@@ -1,0 +1,61 @@
+# AI engine interface (`ai_engine/`)
+
+Contract between the backend (`backend/`) and the RAG + agents package (`ai_engine/`). The backend owns users, projects, uploads and authorization; `ai_engine` owns parsing, chunking, embeddings, the vector index, retrieval, cited answers and the research agents. LLM calls go through `llm_gateway.complete_with_meta` (gateway thread, see `docs/LLM_GATEWAY.md`).
+
+## Rules
+
+- **Authorization stays in the backend.** Every `ai_engine` call is filtered by `project_id`, but the backend must check that the signed-in user owns the project before calling.
+- **One process owns the index.** Embedded Qdrant locks `RF_DATA_DIR/qdrant` to one process. Import `ai_engine` in the API process only (or a single worker), never in two processes at once.
+- **Privacy.** Any prompt that contains uploaded text is sent with `private=True`, so it goes to local Qwen unless the project allows cloud (`allow_cloud=True`).
+- **Citations.** Answers cite `[E#]` ids. Each id maps to one passage with `doc_id`, `page` (1-based), and `char_start`/`char_end` inside that page's text. Ids the model invents are removed and reported in `invalid_citations`; they are never returned as citations.
+- All functions are synchronous. Run ingestion in a background task and iterate `answer_stream` in a threadpool.
+
+## Functions
+
+```python
+import ai_engine
+
+ai_engine.ingest_document(project_id, doc_id, path, title=None)
+# -> {"doc_id", "pages", "chunks"}; PDF, DOCX, TXT, MD; raises ai_engine.IngestError(user-facing message)
+# Re-ingesting the same doc_id replaces its chunks (idempotent).
+
+ai_engine.delete_document(project_id, doc_id)
+
+ai_engine.search(project_id, query, k=8, doc_ids=None, rewrite=False)
+# -> [Evidence]
+
+ai_engine.answer(project_id, question, allow_cloud=False, doc_ids=None)
+# -> {"answer", "citations": [Evidence], "status", "model", "invalid_citations"}
+# status: "answered" | "uncited" (model gave no valid citation; do not show as grounded) | "insufficient_evidence"
+# model: {"provider", "model", "fallback", "fallback_reason"} or None when no LLM call was made
+
+ai_engine.answer_stream(project_id, question, allow_cloud=False, doc_ids=None)
+# generator of events:
+#   {"type": "evidence", "items": [Evidence]}
+#   {"type": "model", "provider", "model", "fallback", "fallback_reason"}
+#   {"type": "delta", "text"}          # whole checked answer in one delta (no unchecked citation reaches the UI)
+#   {"type": "done", ...same fields as answer()}
+
+ai_engine.run_research(project_id, question, on_event=None, max_loops=2, allow_cloud=False, doc_ids=None)
+# -> {"question", "status", "answer", "claims", "citations", "limitations", "loops", "model"}
+# status: "completed" | "partial" (some claims removed or unverified) | "insufficient_evidence"
+# on_event(dict) receives: {"type":"status","step":"plan|retrieve|synthesize|verify|refine","message"},
+#   {"type":"plan","subquestions"}, {"type":"evidence","count"}, {"type":"verification","supported","total"},
+#   {"type":"done","status"}
+```
+
+`Evidence` = `{"evidence_id", "doc_id", "title", "page", "text", "char_start", "char_end", "score"}`.
+
+Each claim in `run_research` = `{"text", "evidence_ids", "verdict", "reason"}`, verdict one of `supported`, `partial`, `contradicted`, `unsupported`, `unverified` (verifier unavailable).
+
+## Configuration (environment variables)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RF_DATA_DIR` | `./data` | Qdrant files live in `RF_DATA_DIR/qdrant` |
+| `RF_EMBED_MODEL` | `BAAI/bge-m3` | Changing it creates a new collection; re-ingest documents |
+| `RF_RERANK_MODEL` | `BAAI/bge-reranker-v2-m3` | Cross-encoder |
+| `RF_DEVICE` | auto | `cuda` or `cpu` |
+| `RF_CHUNK_TOKENS` / `RF_CHUNK_OVERLAP` | 400 / 60 | Words per chunk and overlap |
+| `RF_CANDIDATES` / `RF_RERANK_TOP` / `RF_FINAL_K` | 50 / 20 / 8 | Retrieval funnel |
+| `RF_MIN_RERANK_SCORE` | -2.0 | Reranker logit below which a passage is ignored |

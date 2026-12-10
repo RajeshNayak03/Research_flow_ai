@@ -40,3 +40,16 @@ def test_stream_events(eng, pdf):
     events = list(eng.answer_stream("p", "rubisco Calvin cycle"))
     assert [e["type"] for e in events] == ["evidence", "model", "delta", "done"]
     assert events[-1]["citations"]
+
+
+def test_gateway_adapter_reads_real_completion(monkeypatch):
+    """Uses llm_gateway's real Completion type, so a renamed field breaks this test, not the first real run."""
+    import llm_gateway
+    from llm_gateway import Completion
+    from ai_engine import llm
+
+    monkeypatch.setattr(llm_gateway, "complete_with_meta",
+                        lambda messages, **kw: Completion("ok [E1]", "local", "ollama/qwen2.5:7b", True, "Gemini unavailable"))
+    text, meta = llm._gateway([{"role": "user", "content": "q"}], purpose="answer", private=True)
+    assert text == "ok [E1]"
+    assert meta == {"provider": "local", "model": "ollama/qwen2.5:7b", "fallback": True, "fallback_reason": "Gemini unavailable"}

@@ -19,8 +19,8 @@ def _gateway(messages, *, purpose, json_mode=False, private=False, allow_cloud=F
 
     c = complete_with_meta(messages, purpose=purpose, json_mode=json_mode,
                            private=private, allow_cloud=allow_cloud)
-    return c.text, {"provider": c.provider, "model": c.model, "fallback": c.fallback_used,
-                    "fallback_reason": getattr(c, "fallback_reason", None)}
+    return c.text, {"provider": c.provider, "model": c.model, "fallback": c.fallback,
+                    "fallback_reason": c.fallback_reason}
 
 
 def complete(messages: list[dict], *, purpose: str, json_mode: bool = False,

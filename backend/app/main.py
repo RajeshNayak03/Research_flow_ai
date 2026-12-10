@@ -14,10 +14,11 @@ from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session as DB
 
+from . import config  # first: puts ai_engine and the repo root on sys.path
 import ai_engine
 import llm_gateway.config as gw
 
-from . import config, db as dbm, ingest, llm, rag
+from . import db as dbm, ingest, llm, rag
 from .auth import check_password, current_user, end_session, hash_password, start_session
 from .db import Chunk, Document, Message, Project, Usage, User, get_db
 

@@ -42,6 +42,7 @@
 - Container: ai_engine 22 passed; llm_gateway 8 passed; backend 15 passed; frontend 9 passed, `tsc` clean, `next build` OK.
 - Laptop (real models, before the `ollama_chat/` fix): backend 15 passed, ai_engine 21 passed. Live run: Gemini proposed the plan in 2.1 s; after approval with an edited plan the run finished in 144 s on local `qwen2.5:7b` (no fallback). Cancel answered in 0.05 s and the run stayed cancelled with no result saved. Killing the server mid-run and restarting returned the run to plan review with its 3 sub-questions. In the browser the project page listed both runs from the server and the run page replayed all saved steps, the answer, claim checks and sources.
 - That live run showed every claim as "verifier unavailable" and spent two extra search rounds on it. A probe found the cause: litellm's `ollama/` route fails on every JSON request. Calling Qwen through `ollama_chat/` returned valid "supported" verdicts 3 times out of 3.
+- Laptop after the fix (owner approved editing `backend/.env`; `.bak-before-ollama-chat` backups kept): same live test finished in 65.7 s instead of 144.2 s, claim verdict `supported`, answer status `completed`, no re-search rounds; Cancel answered in 0.03 s; backend 15 passed.
 
 ## Limitations
 

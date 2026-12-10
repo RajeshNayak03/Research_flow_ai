@@ -1,0 +1,25 @@
+# changes/ — Change records for ResearchFlow AI
+
+This folder stores every change made to the project: planning documents, decisions, file moves and, once coding starts, a record of each implemented change. Nothing is removed from this folder; superseded records are marked SUPERSEDED, not deleted.
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `README.md` | This index and the conventions below |
+| `CHANGELOG.md` | One dated entry per change, newest first, pointing to its record |
+| `DECISIONS.md` | Decision log with options, recommendation and status (PENDING / APPROVED / REJECTED / SUPERSEDED) |
+| `2026-12-10_01_gap-analysis.md` | CR-0001: missing requirements, contradictions, dependencies, risks, decisions |
+| `2026-12-10_02_requirements-inventory.md` | CR-0002: every requirement from both source documents with a proposed ID and phase |
+| `2026-12-10_03_proposed-phase-plan.md` | CR-0003: proposed 4-phase plan (3 split into 3A/3B) |
+| `2026-12-10_05_phase1-frontend.md` | CR-0005: Phase 1 frontend — what was built, decisions, dependencies, tests, limitations |
+| `screenshots/` | Screenshots of the Phase 1 interface taken from automated browser checks |
+
+## Conventions
+
+- **Record names:** `YYYY-MM-DD_NN_short-title.md`, where `NN` is the sequence within the day.
+- **Record IDs:** `CR-NNNN`, increasing, never reused.
+- **Every record states:** date, type, status, inputs, what changed, files touched, tests run (with actual results) and limitations.
+- **Every change gets a `CHANGELOG.md` entry**, including file moves, renames and document edits.
+- **Decisions** are only marked APPROVED after the owner says so in writing.
+- **Once the GitHub repository is in use,** each record also names the branch and pull request.

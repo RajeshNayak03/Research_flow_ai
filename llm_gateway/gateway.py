@@ -78,7 +78,7 @@ def _reason(t: Target, e: Exception) -> str:
         if isinstance(e, litellm.Timeout):
             return "Gemini timed out"
         return f"Gemini unavailable ({type(e).__name__})"
-    return f"Local model not reachable ({type(e).__name__}); is Ollama running and the model pulled?"
+    return f"Local model failed ({type(e).__name__}: {str(e)[:120]}); is Ollama running and the model pulled?"
 
 
 def _usage(resp) -> dict:

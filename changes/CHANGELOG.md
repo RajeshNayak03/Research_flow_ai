@@ -4,6 +4,15 @@ Newest first. Every change to the project folder or repository is listed here.
 
 ## 2026-12-10
 
+### CR-0015 — Deep research workflow
+
+Plan approval before research, a real server-side Cancel, research runs saved on the server (resume after reload or restart) and live progress from real agent steps. Record: `2026-12-10_15_research-workflow.md`.
+
+| Action | From | To |
+|---|---|---|
+| Added | — | `frontend/src/components/ResearchRun.tsx`, table `research_runs`, `/research` API |
+| Updated | `POST /chat` deep mode | moved to `/research` |
+
 ### CR-0013 — Main workflow file saved
 
 Owner named `ResearchFlow_AI_WORKFLOW.md` the main workflow file (D-39). Byte-identical to the version audited in CR-0012 and to the copy inside `docs/WORKFLOW.md`, so the audit stands unchanged.

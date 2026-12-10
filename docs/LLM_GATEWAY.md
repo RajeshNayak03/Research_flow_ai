@@ -78,7 +78,7 @@ instead of raising, so the run log can say what was and wasn't searched.
 | `GEMINI_API_KEY` | empty = local only |
 | `CLOUD_MODEL` | `gemini/gemini-flash-latest` |
 | `CLOUD_LIGHT_MODEL` | `gemini/gemini-flash-lite-latest` |
-| `LOCAL_MODEL` | `ollama/qwen3:8b` (use the exact name from `ollama list`) |
+| `LOCAL_MODEL` | `ollama_chat/qwen3:8b` (exact name from `ollama list`; keep the `ollama_chat/` prefix, `ollama/` breaks JSON mode in litellm) |
 | `OLLAMA_BASE` | `http://localhost:11434` |
 | `CLOUD_TIMEOUT` / `LOCAL_TIMEOUT` / `CLOUD_RETRIES` | `60` / `180` seconds / `2` |
 | `CONTACT_EMAIL` | optional, sent to OpenAlex/Crossref for their polite pool |

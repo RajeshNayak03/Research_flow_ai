@@ -18,3 +18,9 @@ Thumbs.db
 .vscode/
 .idea/
 *.log
+
+# Backend local data and virtualenvs
+backend/data/
+.venv/
+__pycache__/
+.pytest_cache/

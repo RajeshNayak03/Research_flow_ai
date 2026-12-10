@@ -60,3 +60,12 @@ def test_pages_fall_back_to_abstract_when_pdf_fails(monkeypatch):
     monkeypatch.setattr(discovery, "fetch_pdf", lambda url: (_ for _ in ()).throw(ValueError("down")))
     pages, full = discovery.pages({**REC, "pdf_url": "https://arxiv.org/pdf/1"}, full_text=True)
     assert not full and pages == [Page(1, pages[0].text)] and "Calvin cycle" in pages[0].text
+
+
+def test_no_answer_refines_with_rephrased_question_not_invented_topics(eng, pdf, fake_llm):
+    eng.ingest_document("p", "d", str(pdf))
+    fake_llm.answer_text = "INSUFFICIENT_EVIDENCE"
+    asked = []
+    eng.run_research("p", "How does rubisco fix carbon?", subquestions=[], max_loops=1,
+                     discover=lambda q: asked.append(q) or {"doc_ids": [], "titles": [], "counts": {}, "errors": {}})
+    assert asked == ["How does rubisco fix carbon?", "alternate phrasing"]

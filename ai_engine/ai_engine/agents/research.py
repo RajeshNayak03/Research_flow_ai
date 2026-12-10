@@ -8,6 +8,7 @@ from .. import config
 from ..llm import complete
 from ..rag.answer import generate, relevant
 from ..rag.citations import claims as split_claims, label
+from ..rag.rewrite import rewrite_query
 from ..retrieval.hybrid import hybrid_search
 from .verify import verify_claims
 
@@ -126,6 +127,9 @@ def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None,
     def refine(s: State):
         check()
         weak = [c["text"] for c in s["claims"] if c["verdict"] in ("unsupported", "unverified")]
+        if not weak:  # no answer at all: rephrase the question rather than ask for queries about nothing
+            emit({"type": "status", "step": "refine", "message": "No answer yet; searching with rephrased questions"})
+            return {"queries": rewrite_query(s["question"])[1:] or [s["question"]], "loops": s["loops"] + 1}
         emit({"type": "status", "step": "refine", "message": f"Looking for evidence for {len(weak)} weak claims"})
         try:
             text, _ = complete([{"role": "user", "content": _REFINE.format(claims="\n".join(weak))}],

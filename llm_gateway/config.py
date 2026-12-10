@@ -14,6 +14,8 @@ CLOUD_MODEL = os.getenv("CLOUD_MODEL", "gemini/gemini-flash-latest")
 CLOUD_LIGHT_MODEL = os.getenv("CLOUD_LIGHT_MODEL", "gemini/gemini-flash-lite-latest")
 LOCAL_MODEL = os.getenv("LOCAL_MODEL", "ollama/qwen3:8b")
 OLLAMA_BASE = os.getenv("OLLAMA_BASE", "http://localhost:11434")
+# Ollama's default context (2-4k tokens) silently cuts the start of long evidence prompts, system rules included.
+LOCAL_NUM_CTX = int(os.getenv("LOCAL_NUM_CTX", "8192"))
 CLOUD_TIMEOUT = float(os.getenv("CLOUD_TIMEOUT", "20"))
 LOCAL_TIMEOUT = float(os.getenv("LOCAL_TIMEOUT", "180"))  # Qwen 8B on a 6 GB laptop GPU is slow on long prompts
 CLOUD_RETRIES = int(os.getenv("CLOUD_RETRIES", "1"))  # 2 tries x 20s: an overloaded Gemini falls back to Qwen in ~40s

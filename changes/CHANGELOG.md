@@ -4,6 +4,15 @@ Newest first. Every change to the project folder or repository is listed here.
 
 ## 2026-12-10
 
+### CR-0007 — LLM decision changed to the Gemini free tier
+
+The owner chose the Google Gemini API (free tier) as the main LLM because the budget is $0. Local Qwen 7B/8B via Ollama stays as the fallback, and BGE embeddings and reranker run locally, all behind LiteLLM.
+
+| Action | From | To |
+|---|---|---|
+| Updated | `changes/DECISIONS.md` | D-06 marked SUPERSEDED; new D-30 (Gemini free tier + local Qwen + BGE) APPROVED |
+| Updated | `changes/2026-12-10_06_llm-recommendation.md` | rewritten for the Gemini decision; the Claude plan kept as an optional later option |
+
 ### CR-0006 — Phase 1 closed and pushed to GitHub; hardware and LLM recommendation
 
 Owner said Phase 1 is complete and asked for the code to be pushed to GitHub. They supplied laptop specs and asked which LLM models to use.

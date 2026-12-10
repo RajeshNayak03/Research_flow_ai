@@ -4,6 +4,15 @@ Newest first. Every change to the project folder or repository is listed here.
 
 ## 2026-12-10
 
+### CR-0011 — RAG pipeline and research agents
+
+New `ai_engine/` package: ingestion with page provenance, local BGE embeddings, embedded Qdrant, BM25 + dense with RRF, BGE reranker, cited answers, claim verification, LangGraph research loop and an evaluation harness. Record: `2026-12-10_11_rag-and-agents.md`.
+
+| Action | From | To |
+|---|---|---|
+| Added | — | `ai_engine/`, `docs/AI_ENGINE_INTERFACE.md`, `changes/2026-12-10_11_rag-and-agents.md` |
+| Updated | `.gitignore` | Python caches and `data/` ignored |
+
 ### CR-0007 — LLM decision changed to the Gemini free tier
 
 The owner chose the Google Gemini API (free tier) as the main LLM because the budget is $0. Local Qwen 7B/8B via Ollama stays as the fallback, and BGE embeddings and reranker run locally, all behind LiteLLM.

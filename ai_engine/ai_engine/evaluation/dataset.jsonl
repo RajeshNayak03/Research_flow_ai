@@ -1,0 +1,14 @@
+{"question": "What does the b parameter in BM25 control?", "doc": "hybrid_search.md", "contains": "length normalisation"}
+{"question": "Which constant is usually used in reciprocal rank fusion?", "doc": "hybrid_search.md", "contains": "usually 60"}
+{"question": "Why can dense retrieval miss product codes or gene names?", "doc": "hybrid_search.md", "contains": "exact identifiers"}
+{"question": "What does the ef setting of an HNSW index trade off?", "doc": "hybrid_search.md", "contains": "trading recall for latency"}
+{"question": "How does a cross-encoder differ from a bi-encoder?", "doc": "reranking.md", "contains": "together in one forward pass"}
+{"question": "How many passages are reranked and kept in a typical funnel?", "doc": "reranking.md", "contains": "top twenty"}
+{"question": "How can a system decide it has insufficient evidence?", "doc": "reranking.md", "contains": "threshold on the logit"}
+{"question": "What chunk size and overlap are good starting values?", "doc": "chunking.md", "contains": "400 to 800 tokens"}
+{"question": "Why keep chunks inside a single page?", "doc": "chunking.md", "contains": "cite a page number"}
+{"question": "What must happen before chunking a scanned document?", "doc": "chunking.md", "contains": "Optical character recognition"}
+{"question": "What is parent-child chunking?", "doc": "chunking.md", "contains": "larger parent section"}
+{"question": "What does mean reciprocal rank reward?", "doc": "evaluation.md", "contains": "relevant passage first"}
+{"question": "How is faithfulness of an answer estimated?", "doc": "evaluation.md", "contains": "atomic claims"}
+{"question": "How do you test whether a system abstains?", "doc": "evaluation.md", "contains": "no answer in the corpus"}

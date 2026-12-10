@@ -1,5 +1,7 @@
 # ResearchFlow AI — Workflow (with owner-approved implementation notes)
 
+**Main workflow file (owner, 2026-12-10, D-39):** `docs/ResearchFlow_AI_WORKFLOW.md`, saved byte-for-byte as supplied (SHA-256 `6b27da06…cba6ff`). This file holds the project's implementation notes on top of a copy of it.
+
 This file is the owner's `ResearchFlow_AI_WORKFLOW.md` (kept unchanged below the line) plus the decisions that adapt it to this project: a personal portfolio project with a $0 budget, running on the owner's laptop (D-21, D-31). Where the notes and the original text differ, the notes win (decision log: `changes/DECISIONS.md`).
 
 ## A. Model gateway and privacy routing (D-30, D-32)

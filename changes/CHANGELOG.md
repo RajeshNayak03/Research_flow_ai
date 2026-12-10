@@ -4,6 +4,19 @@ Newest first. Every change to the project folder or repository is listed here.
 
 ## 2026-12-10
 
+### CR-0013 — Main workflow file saved
+
+Owner named `ResearchFlow_AI_WORKFLOW.md` the main workflow file (D-39). Byte-identical to the version audited in CR-0012 and to the copy inside `docs/WORKFLOW.md`, so the audit stands unchanged.
+
+| Action | From | To |
+|---|---|---|
+| Added (owner upload, unchanged) | `ResearchFlow_AI_WORKFLOW.md` | `docs/ResearchFlow_AI_WORKFLOW.md` (SHA-256 `6b27da06…cba6ff`) |
+| Updated | `docs/WORKFLOW.md`, `README.md`, `changes/DECISIONS.md` | point to the main file; D-39 |
+
+### CR-0012 — Project audit against the Overview and Workflow
+
+Read-only audit of `main` against `docs/PROJECT_OVERVIEW.md` and the workflow: `changes/2026-12-10_12_project-audit.md`. Its blocking bug (G-1, gateway fallback flag) and the first-run fixes are merged in PR #4.
+
 ### CR-0011 — RAG pipeline and research agents
 
 New `ai_engine/` package: ingestion with page provenance, local BGE embeddings, embedded Qdrant, BM25 + dense with RRF, BGE reranker, cited answers, claim verification, LangGraph research loop and an evaluation harness. Record: `2026-12-10_11_rag-and-agents.md`.

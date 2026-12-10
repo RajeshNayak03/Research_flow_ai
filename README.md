@@ -9,7 +9,7 @@ Evidence-grounded agentic AI research platform (personal portfolio project).
 Research_flow_ai/   (local folder: research_/)
   README.md                  this file
   CLAUDE.md                  MISSING — owner to supply (development rules)
-  docs/                      all specification documents (.md)
+  docs/                      all specification documents (.md); main workflow: docs/ResearchFlow_AI_WORKFLOW.md
     PROJECT_OVERVIEW.md
     ResearchFlow_AI_Master_Specification.md
     UI_UX_REQUIREMENTS.md     design authority

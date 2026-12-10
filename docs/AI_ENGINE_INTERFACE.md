@@ -36,11 +36,16 @@ ai_engine.answer_stream(project_id, question, allow_cloud=False, doc_ids=None)
 #   {"type": "delta", "text"}          # whole checked answer in one delta (no unchecked citation reaches the UI)
 #   {"type": "done", ...same fields as answer()}
 
-ai_engine.run_research(project_id, question, on_event=None, max_loops=2, allow_cloud=False, doc_ids=None)
+ai_engine.plan_research(question) -> list[str]   # 0-4 proposed sub-questions for the user to review ([] if no model answered)
+
+ai_engine.run_research(project_id, question, on_event=None, max_loops=2, allow_cloud=False, doc_ids=None,
+                       subquestions=None, cancel=None)
+# subquestions: the approved plan (the planner is skipped); None = plan automatically.
+# cancel: a threading.Event; once set, ai_engine.Cancelled is raised before the next step (a running model call finishes first).
 # -> {"question", "status", "answer", "claims", "citations", "limitations", "loops", "model"}
 # status: "completed" | "partial" (some claims removed or unverified) | "insufficient_evidence"
 # on_event(dict) receives: {"type":"status","step":"plan|retrieve|synthesize|verify|refine","message"},
-#   {"type":"plan","subquestions"}, {"type":"evidence","count"}, {"type":"verification","supported","total"},
+#   {"type":"plan","subquestions"}, {"type":"search","query"}, {"type":"evidence","count"}, {"type":"verification","supported","total"},
 #   {"type":"done","status"}
 ```
 

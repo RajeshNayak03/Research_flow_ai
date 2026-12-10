@@ -12,7 +12,7 @@ except ImportError:  # python-dotenv is in backend/requirements.txt; plain env v
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 CLOUD_MODEL = os.getenv("CLOUD_MODEL", "gemini/gemini-flash-latest")
 CLOUD_LIGHT_MODEL = os.getenv("CLOUD_LIGHT_MODEL", "gemini/gemini-flash-lite-latest")
-LOCAL_MODEL = os.getenv("LOCAL_MODEL", "ollama/qwen3:8b")
+LOCAL_MODEL = os.getenv("LOCAL_MODEL", "ollama_chat/qwen3:8b")  # ollama_chat/: litellm's ollama/ route breaks JSON mode
 OLLAMA_BASE = os.getenv("OLLAMA_BASE", "http://localhost:11434")
 # Ollama's default context (2-4k tokens) silently cuts the start of long evidence prompts, system rules included.
 LOCAL_NUM_CTX = int(os.getenv("LOCAL_NUM_CTX", "8192"))

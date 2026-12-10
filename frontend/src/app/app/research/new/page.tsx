@@ -1,0 +1,225 @@
+"use client";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { ChevronDown, Link2, Paperclip, Plus, X } from "lucide-react";
+import { Badge, Button, Card, Field, PageHeader, cx, inputCls } from "@/components/ui";
+import { getDocuments, getProjects } from "@/lib/mock-api";
+import { pickResult, type ModeId } from "@/lib/mock-data";
+import { MODES, modeById } from "@/lib/modes";
+import { STYLES } from "@/lib/citations";
+import { useApp, type ResearchFilters } from "@/lib/store";
+
+const ACCEPT = ".pdf,.docx,.txt,.pptx,.csv,.xlsx,.json,.png,.jpg";
+const MAX_MB = 25; // shortcut: illustrative client-side limit until upload limits are approved (gap analysis §5.2)
+const QUICK_PLAN = ["Understand the question", "Retrieve evidence from selected sources", "Draft answer with citations", "Validate every citation"];
+
+const DEFAULT_FILTERS: ResearchFilters = {
+  dateFrom: "", dateTo: "", region: "", preferred: "", excluded: "", level: "Intermediate",
+  language: "English", length: "Medium", citationStyle: "APA", sourceScope: "Web + my documents",
+};
+
+function Composer() {
+  const params = useSearchParams();
+  const router = useRouter();
+  const addSession = useApp((s) => s.addSession);
+  const projects = useQuery({ queryKey: ["projects"], queryFn: getProjects });
+  const docs = useQuery({ queryKey: ["documents"], queryFn: () => getDocuments() });
+
+  const [question, setQuestion] = useState(params.get("q") ?? "");
+  const [mode, setMode] = useState<ModeId>((params.get("mode") as ModeId) ?? "quick");
+  const [projectId, setProjectId] = useState(params.get("project") ?? "p-rag-health");
+  const [selected, setSelected] = useState<string[]>([]);
+  const [files, setFiles] = useState<{ name: string; size: number; error?: string }[]>([]);
+  const [urls, setUrls] = useState<string[]>([]);
+  const [urlDraft, setUrlDraft] = useState("");
+  const [urlError, setUrlError] = useState("");
+  const [showFilters, setShowFilters] = useState(false);
+  const [filters, setFilters] = useState(DEFAULT_FILTERS);
+  const [error, setError] = useState("");
+
+  const f = (k: keyof ResearchFilters) => ({ value: filters[k], onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setFilters({ ...filters, [k]: e.target.value }) });
+
+  const addFiles = (list: FileList | null) => {
+    if (!list) return;
+    const exts = ACCEPT.split(",");
+    setFiles((cur) => [...cur, ...Array.from(list).map((file) => {
+      const ext = "." + file.name.split(".").pop()?.toLowerCase();
+      if (!exts.includes(ext)) return { name: file.name, size: file.size, error: "Unsupported file type" };
+      if (file.size > MAX_MB * 1024 * 1024) return { name: file.name, size: file.size, error: `Larger than ${MAX_MB} MB` };
+      return { name: file.name, size: file.size };
+    })]);
+  };
+
+  const addUrl = () => {
+    try {
+      const u = new URL(urlDraft.trim());
+      if (!["http:", "https:"].includes(u.protocol)) throw new Error();
+      setUrls((x) => [...x, u.toString()]); setUrlDraft(""); setUrlError("");
+    } catch { setUrlError("Enter a full http(s) address"); }
+  };
+
+  const [submitting, setSubmitting] = useState(false);
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting) return; // prevent duplicate submission
+    if (question.trim().length < 8) return setError("Describe your question in a few more words (at least 8 characters).");
+    setSubmitting(true);
+    const m = modeById(mode);
+    const id = `s-${Date.now().toString(36)}`;
+    addSession({
+      id, question: question.trim(), mode, projectId, createdAt: new Date().toISOString(),
+      status: m.needsPlan ? "planning" : "running",
+      plan: m.needsPlan ? pickResult(question).plan : QUICK_PLAN,
+      filters, attachments: [...selected, ...files.filter((x) => !x.error).map((x) => x.name)], urls,
+    });
+    router.push(`/app/projects/${projectId}/research/${id}`);
+  };
+
+  const chipLabels: Partial<Record<keyof ResearchFilters, string>> = { dateFrom: "From", dateTo: "To", region: "Region", preferred: "Prefer", excluded: "Exclude", sourceScope: "Scope", level: "Level", language: "Language", length: "Length", citationStyle: "Style" };
+  const activeChips = (Object.keys(chipLabels) as (keyof ResearchFilters)[])
+    .filter((k) => filters[k] !== DEFAULT_FILTERS[k])
+    .map((k) => [k, `${chipLabels[k]}: ${filters[k]}`] as const);
+
+  const projectDocs = docs.data?.filter((d) => d.projectId === projectId && d.status === "ready") ?? [];
+
+  return (
+    <div className="mx-auto max-w-4xl">
+      <PageHeader title="New research" sub="Describe what you want to find out. Choose how deep to go, add sources, and refine filters if you need to." />
+      <form onSubmit={submit} className="flex flex-col gap-6" noValidate>
+        <Card>
+          <Field label="Research question or objective" hint={error || "Enter starts research, Shift+Enter adds a new line. Example: Compare RAG and fine-tuning for healthcare AI using recent papers."}>
+            <textarea value={question} onChange={(e) => { setQuestion(e.target.value); setError(""); }} rows={3} aria-invalid={!!error}
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }}
+              className={cx(inputCls, "resize-y text-base", error && "border-danger")} />
+          </Field>
+        </Card>
+
+        <fieldset>
+          <legend className="mb-3 font-semibold">Research mode</legend>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {MODES.map((m) => (
+              <label key={m.id} className={cx("cursor-pointer rounded-xl border bg-surface p-4 transition has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent",
+                mode === m.id ? "border-primary ring-1 ring-primary" : "border-line hover:border-primary/40")}>
+                <input type="radio" name="mode" value={m.id} checked={mode === m.id} onChange={() => setMode(m.id)} className="sr-only" />
+                <span className="block font-medium">{m.label}</span>
+                <span className="mt-1 block text-xs text-muted">{m.blurb}</span>
+                <span className="mt-2 flex flex-wrap gap-1">
+                  {m.needsPlan && <Badge>Plan review</Badge>}
+                  <Badge>Backend: {m.backendPhase}</Badge>
+                </span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
+        <Card className="grid gap-5">
+          <Field label="Project">
+            <select className={inputCls} value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+              {projects.data?.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </Field>
+
+          <fieldset>
+            <legend className="mb-2 text-sm font-medium">Use documents already in this project</legend>
+            {projectDocs.length === 0 ? <p className="text-sm text-muted">No indexed documents in this project yet.</p> : (
+              <ul className="flex flex-col gap-1">
+                {projectDocs.map((d) => (
+                  <li key={d.id}><label className="flex min-h-10 items-center gap-3 rounded-lg px-2 text-sm hover:bg-surface-2">
+                    <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={selected.includes(d.title)}
+                      onChange={(e) => setSelected((s) => e.target.checked ? [...s, d.title] : s.filter((x) => x !== d.title))} />
+                    {d.title}</label></li>
+                ))}
+              </ul>
+            )}
+          </fieldset>
+
+          <div className="grid gap-4 md:grid-cols-2">
+            <div>
+              <p className="mb-2 text-sm font-medium">Upload files</p>
+              <label className="flex min-h-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-line px-3 text-center text-sm text-muted hover:border-primary/50 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent">
+                <Paperclip className="size-5" /> Choose files or drop them here
+                <span className="text-xs">PDF, DOCX, TXT, PPTX, CSV, Excel, JSON, images · up to {MAX_MB} MB</span>
+                <input type="file" multiple accept={ACCEPT} className="sr-only" onChange={(e) => addFiles(e.target.files)} />
+              </label>
+              <ul className="mt-2 flex flex-col gap-1 text-sm">
+                {files.map((x, i) => (
+                  <li key={i} className="flex items-center justify-between gap-2 rounded-lg bg-surface-2 px-3 py-1.5">
+                    <span className="truncate">{x.name} <span className="text-muted">· {(x.size / 1024).toFixed(0)} KB</span>
+                      {x.error ? <span className="ml-1 text-danger">· {x.error}</span> : <span className="ml-1 text-muted">· uploads when you start (Phase 2)</span>}</span>
+                    <button type="button" onClick={() => setFiles((fs) => fs.filter((_, j) => j !== i))} aria-label={`Remove ${x.name}`}><X className="size-4" /></button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div>
+              <p className="mb-2 text-sm font-medium">Add URLs</p>
+              <div className="flex gap-2">
+                <label className="sr-only" htmlFor="url-in">URL</label>
+                <input id="url-in" className={cx(inputCls, "flex-1")} placeholder="https://…" value={urlDraft} onChange={(e) => setUrlDraft(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addUrl(); } }} />
+                <Button type="button" variant="secondary" onClick={addUrl} aria-label="Add URL"><Plus className="size-4" /></Button>
+              </div>
+              {urlError && <p className="mt-1 text-xs text-danger">{urlError}</p>}
+              <ul className="mt-2 flex flex-col gap-1 text-sm">
+                {urls.map((u, i) => (
+                  <li key={u} className="flex items-center justify-between gap-2 rounded-lg bg-surface-2 px-3 py-1.5">
+                    <span className="flex min-w-0 items-center gap-2"><Link2 className="size-4 shrink-0" /><span className="truncate">{u}</span></span>
+                    <button type="button" onClick={() => setUrls((us) => us.filter((_, j) => j !== i))} aria-label={`Remove ${u}`}><X className="size-4" /></button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </Card>
+
+        <Card>
+          <button type="button" onClick={() => setShowFilters((s) => !s)} aria-expanded={showFilters} className="flex w-full items-center justify-between font-semibold">
+            Filters and output settings <ChevronDown className={cx("size-5 transition", showFilters && "rotate-180")} />
+          </button>
+          {activeChips.length > 0 && (
+            <ul aria-label="Active filters" className="mt-3 flex flex-wrap gap-2">
+              {activeChips.map(([k, label]) => (
+                <li key={k}><button type="button" onClick={() => setFilters({ ...filters, [k]: DEFAULT_FILTERS[k] })}
+                  className="inline-flex min-h-8 items-center gap-1 rounded-full border border-line bg-surface-2 px-3 text-xs" aria-label={`Remove filter ${label}`}>{label} <X className="size-3" /></button></li>
+              ))}
+            </ul>
+          )}
+          {showFilters && (
+            <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <Field label="Published from"><input type="date" className={inputCls} {...f("dateFrom")} /></Field>
+              <Field label="Published to"><input type="date" className={inputCls} {...f("dateTo")} /></Field>
+              <Field label="Geographic region"><input className={inputCls} placeholder="e.g. India, EU" {...f("region")} /></Field>
+              <Field label="Preferred sources"><input className={inputCls} placeholder="e.g. PubMed, who.int" {...f("preferred")} /></Field>
+              <Field label="Excluded sources"><input className={inputCls} placeholder="e.g. example.com" {...f("excluded")} /></Field>
+              <Field label="Source scope">
+                <select className={inputCls} {...f("sourceScope")}>{["Web + my documents", "Web only", "My documents only", "Peer-reviewed only"].map((x) => <option key={x}>{x}</option>)}</select>
+              </Field>
+              <Field label="Academic level">
+                <select className={inputCls} {...f("level")}>{["Beginner", "Intermediate", "Advanced", "Expert"].map((x) => <option key={x}>{x}</option>)}</select>
+              </Field>
+              <Field label="Output language">
+                <select className={inputCls} {...f("language")}>{["English", "Hindi", "Telugu", "Spanish", "French", "German"].map((x) => <option key={x}>{x}</option>)}</select>
+              </Field>
+              <Field label="Report length">
+                <select className={inputCls} {...f("length")}>{["Short", "Medium", "Long"].map((x) => <option key={x}>{x}</option>)}</select>
+              </Field>
+              <Field label="Citation style">
+                <select className={inputCls} {...f("citationStyle")}>{STYLES.map((x) => <option key={x}>{x}</option>)}</select>
+              </Field>
+            </div>
+          )}
+        </Card>
+
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          <p className="max-w-md text-sm text-muted">{modeById(mode).needsPlan ? "You will review the plan before anything runs." : "Runs immediately with a bounded search."} Once the backend exists, your question and selected sources are sent to the configured AI provider; Settings shows which one.</p>
+          <Button type="submit" disabled={submitting} className="min-h-11 px-6">{modeById(mode).needsPlan ? "Create plan" : "Start research"}</Button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+export default function NewResearch() {
+  return <Suspense><Composer /></Suspense>;
+}

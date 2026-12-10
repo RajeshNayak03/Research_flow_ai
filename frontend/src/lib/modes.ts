@@ -1,0 +1,17 @@
+import type { ModeId } from "./mock-data";
+
+export interface ModeDef { id: ModeId; label: string; blurb: string; needsPlan: boolean; backendPhase: string }
+
+// Modes from the requirements (MS §5.3). needsPlan = shows an editable plan for approval before running.
+export const MODES: ModeDef[] = [
+  { id: "quick", label: "Quick answer", blurb: "Fast answer with relevant citations.", needsPlan: false, backendPhase: "Phase 2" },
+  { id: "document", label: "Document research", blurb: "Answers only from the files you select.", needsPlan: false, backendPhase: "Phase 2" },
+  { id: "deep", label: "Deep research", blurb: "Multi-step investigation across many sources.", needsPlan: true, backendPhase: "Phase 3A" },
+  { id: "academic", label: "Academic research", blurb: "Peer-reviewed literature and scholarly evidence.", needsPlan: true, backendPhase: "Phase 3A" },
+  { id: "comparative", label: "Comparative", blurb: "Compare technologies, products, studies or viewpoints.", needsPlan: true, backendPhase: "Phase 3A" },
+  { id: "factcheck", label: "Fact check", blurb: "Check whether a specific claim is supported.", needsPlan: false, backendPhase: "Phase 3A" },
+  { id: "technical", label: "Technical", blurb: "Documentation, algorithms and technical comparisons.", needsPlan: true, backendPhase: "Phase 3A" },
+  { id: "data", label: "Data research", blurb: "Analyze datasets, statistics and charts.", needsPlan: true, backendPhase: "Phase 3B" },
+];
+
+export const modeById = (id: ModeId) => MODES.find((m) => m.id === id) ?? MODES[0];

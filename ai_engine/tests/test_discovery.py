@@ -69,3 +69,22 @@ def test_no_answer_refines_with_rephrased_question_not_invented_topics(eng, pdf,
     eng.run_research("p", "How does rubisco fix carbon?", subquestions=[], max_loops=1,
                      discover=lambda q: asked.append(q) or {"doc_ids": [], "titles": [], "counts": {}, "errors": {}})
     assert asked == ["How does rubisco fix carbon?", "alternate phrasing"]
+
+
+def test_later_empty_draft_keeps_earlier_cited_answer(eng, pdf, fake_llm):
+    eng.ingest_document("p", "d", str(pdf))
+    fake_llm.verdict = "unsupported"  # forces a refine loop
+    real = fake_llm.__call__
+    drafts = []
+
+    def llm(messages, *, purpose, **kw):
+        if purpose == "answer":
+            drafts.append(1)
+            if len(drafts) > 1:
+                return "INSUFFICIENT_EVIDENCE", {"provider": "fake", "model": "fake-1", "fallback": False, "fallback_reason": None}
+        return real(messages, purpose=purpose, **kw)
+
+    from ai_engine import llm as engine_llm
+    engine_llm.set_llm(llm)
+    r = eng.run_research("p", "How does rubisco fix carbon?", subquestions=[], max_loops=1)
+    assert len(drafts) == 2 and r["claims"] and r["status"] == "partial"

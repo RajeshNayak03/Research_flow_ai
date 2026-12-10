@@ -22,6 +22,10 @@ Write up to 2 new search queries that could find evidence for them.
 Return JSON: {{"queries": ["..."]}}"""
 
 
+_DRAFT = {"answered": "Draft answer written", "uncited": "The model's draft had no valid citations",
+          "insufficient_evidence": "The model judged the evidence insufficient"}
+
+
 class Cancelled(Exception):
     """Raised between steps once the caller sets the cancel event."""
 
@@ -38,6 +42,7 @@ class State(TypedDict, total=False):
     passages: dict  # chunk id -> passage, accumulated across loops
     result: dict
     claims: list[dict]
+    kept: bool  # synthesize kept the previous answer, so its claims stand
 
 
 def _json_list(text: str, key: str) -> list[str]:
@@ -110,10 +115,18 @@ def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None,
         # shortcut: reranker scores from different sub-queries are compared directly; good enough
         # to pick the top passages, revisit if evaluation shows sub-questions being starved.
         top = sorted(s["passages"].values(), key=lambda p: p["score"], reverse=True)[:MAX_EVIDENCE]
-        return {"result": generate(s["question"], label(top), s.get("allow_cloud", False))}
+        new = generate(s["question"], label(top), s.get("allow_cloud", False))
+        emit({"type": "status", "step": "synthesize", "message": _DRAFT[new["status"]]})
+        if new["status"] != "answered" and s.get("result", {}).get("status") == "answered":
+            # A later loop must not throw away an earlier cited answer and its checked claims.
+            emit({"type": "status", "step": "synthesize", "message": "Kept the earlier cited answer"})
+            return {"kept": True}
+        return {"result": new, "kept": False}
 
     def verify(s: State):
         check()
+        if s.get("kept"):
+            return {}
         emit({"type": "status", "step": "verify", "message": "Checking each claim against its citation"})
         r = s["result"]
         if r["status"] != "answered":
@@ -181,7 +194,8 @@ def report(state: State) -> dict:
         "citations": [c for c in r["citations"] if c["evidence_id"] in used],
         "limitations": [f"Removed, could not be verified ({c['reason']}): {c['text']}" for c in dropped]
         + [f"Not independently verified: {c['text']}" for c in unverified]
-        + (["No passage in the searched sources answered the question."] if status == "insufficient_evidence" else []),
+        + (["The model's answer cited none of the passages, so it was not used."] if r["status"] == "uncited"
+           else ["No passage in the searched sources answered the question."] if status == "insufficient_evidence" else []),
         "loops": state.get("loops", 0),
         "model": r.get("model"),
     }

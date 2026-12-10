@@ -4,6 +4,14 @@ Newest first. Every change to the project folder or repository is listed here.
 
 ## 2026-12-10
 
+### CR-0010 — Model gateway and external API clients
+
+LiteLLM gateway (Gemini free tier first, local Qwen fallback, uploads local-only) and free academic/web search clients, with offline tests. See `2026-12-10_10_llm-gateway.md` and `docs/LLM_GATEWAY.md`.
+
+| Action | From | To |
+|---|---|---|
+| Added | — | `llm_gateway/`, `external_apis/`, `docs/LLM_GATEWAY.md`, `changes/2026-12-10_10_llm-gateway.md` |
+
 ### CR-0009 — Phase 2 backend and API (branch `claude/project-thread-n2je9p`)
 
 Owner answered the CR-0008 questions (D-31, D-34, D-36, D-37) and asked to build Phase 2 in parallel threads. This record covers the backend/API thread.

@@ -1,0 +1,19 @@
+"""Settings, read from backend/.env (same variable names the backend uses, so one .env drives both)."""
+import os
+from pathlib import Path
+
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parent.parent / "backend" / ".env")
+except ImportError:  # python-dotenv is in backend/requirements.txt; plain env vars still work without it
+    pass
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+CLOUD_MODEL = os.getenv("CLOUD_MODEL", "gemini/gemini-flash-latest")
+CLOUD_LIGHT_MODEL = os.getenv("CLOUD_LIGHT_MODEL", "gemini/gemini-flash-lite-latest")
+LOCAL_MODEL = os.getenv("LOCAL_MODEL", "ollama/qwen3:8b")
+OLLAMA_BASE = os.getenv("OLLAMA_BASE", "http://localhost:11434")
+CLOUD_TIMEOUT = float(os.getenv("CLOUD_TIMEOUT", "60"))
+LOCAL_TIMEOUT = float(os.getenv("LOCAL_TIMEOUT", "180"))  # Qwen 8B on a 6 GB laptop GPU is slow on long prompts
+CLOUD_RETRIES = int(os.getenv("CLOUD_RETRIES", "2"))

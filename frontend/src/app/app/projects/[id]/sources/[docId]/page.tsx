@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Lock, Minus, Plus, Search } from "lucide-react";
 import { Badge, Button, ButtonLink, Card, Skeleton, StateView, cx, inputCls } from "@/components/ui";
 import { DocStatus } from "@/components/DocStatus";
-import { getDocument } from "@/lib/mock-api";
+import { getDocument } from "@/lib/api";
 
 function mark(text: string, q: string) {
   if (!q) return text;
@@ -22,6 +22,9 @@ function Viewer() {
   const [q, setQ] = useState("");
   const [notes, setNotes] = useState("");
   const target = params.get("passage");
+  const start = params.get("start") !== null ? Number(params.get("start")) : null;
+  const end = Number(params.get("end"));
+  const citedPage = Number(params.get("page"));
 
   useEffect(() => {
     if (!doc) return;
@@ -31,11 +34,12 @@ function Viewer() {
     setNotes(localStorage.getItem(`notes:${docId}`) ?? "");
   }, [doc, params, docId]);
 
-  useEffect(() => { if (target) document.getElementById(target)?.scrollIntoView({ block: "center" }); }, [target, pageIdx]);
+  useEffect(() => { (target ? document.getElementById(target) : document.getElementById("cited-span"))?.scrollIntoView({ block: "center" }); }, [target, pageIdx]);
 
   if (isLoading) return <Skeleton className="h-96" />;
   if (!doc) return <StateView state="denied" action={<ButtonLink href={`/app/projects/${id}/sources`} variant="secondary">Back to sources</ButtonLink>} />;
   const page = doc.pages[pageIdx];
+  if (!page) return <StateView state={doc.status === "failed" ? "error" : "loading"} action={<ButtonLink href={`/app/projects/${id}/sources`} variant="secondary">Back to sources</ButtonLink>} />;
   const hits = q ? doc.pages.filter((p) => p.passages.some((x) => x.text.toLowerCase().includes(q.toLowerCase()))).map((p) => p.n) : [];
   const outline = [...new Map(doc.pages.flatMap((p, i) => p.passages.map((x) => [x.section, i] as const))).entries()];
 
@@ -70,11 +74,17 @@ function Viewer() {
         {doc.status === "failed" && <p className="mb-3 rounded-lg border border-danger/40 p-3 text-sm text-danger">This source failed to process. Fix the file and re-upload, or retry from the Sources list.</p>}
 
         <article style={{ fontSize: `${zoom}%` }} className="min-h-[60vh] rounded-md border border-line bg-paper p-8 text-[#1f2328] shadow-sm sm:p-12">
-          <p className="mb-6 text-xs uppercase tracking-wider text-[#6b6f76]">Extracted text · page {page.n} · sample document</p>
+          <p className="mb-6 text-xs uppercase tracking-wider text-[#6b6f76]">Extracted text · page {page.n} · split into the passages used as evidence</p>
           {page.passages.map((p) => (
             <div key={p.id} id={p.id} className={cx("mb-5 scroll-mt-24 rounded p-2", p.id === target && "bg-[#e0e7ff] ring-2 ring-[#4338ca]")}>
-              <p className="mb-1 text-xs font-semibold uppercase tracking-wider text-[#6b6f76]">{p.section}</p>
-              <p className="font-display text-[1.05em] leading-relaxed">{mark(p.text, q)}</p>
+              <p className="whitespace-pre-wrap font-display text-[1.05em] leading-relaxed">
+                {start !== null && page.n === citedPage && end > start ? <>
+                  {mark(p.text.slice(0, start), q)}
+                  <mark id="cited-span" className="rounded bg-[#e0e7ff] px-0.5 text-inherit ring-2 ring-[#4338ca]">{p.text.slice(start, end)}</mark>
+                  {mark(p.text.slice(end), q)}
+                </> : mark(p.text, q)}
+              </p>
+              {start !== null && page.n === citedPage && <p className="mt-1 text-xs text-[#3730a3]">Highlighted: the cited evidence passage</p>}
               {p.id === target && <p className="mt-1 text-xs text-[#3730a3]">Cited evidence passage</p>}
             </div>
           ))}
@@ -84,8 +94,8 @@ function Viewer() {
       <aside className="order-3 flex flex-col gap-4" aria-label="Source details">
         <Card className="p-4">
           <h1 className="font-semibold leading-snug">{doc.title}</h1>
-          <p className="mt-1 text-sm text-ink-2">{doc.authors.join(", ")}</p>
-          <p className="text-sm text-muted">{doc.venue} · {doc.year}</p>
+          <p className="mt-1 text-sm text-ink-2">{doc.pageCount} pages · {doc.sizeKb} KB</p>
+          <p className="text-sm text-muted">{doc.venue} · added {doc.addedAt}</p>
           <div className="mt-2 flex flex-wrap gap-1.5"><Badge>{doc.kind.toUpperCase()}</Badge><Badge>{doc.sourceType}</Badge><DocStatus status={doc.status} /></div>
           {doc.doi && <p className="mt-2 font-mono text-xs text-muted">doi:{doc.doi} (sample)</p>}
         </Card>

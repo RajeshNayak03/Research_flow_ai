@@ -6,7 +6,9 @@ import {
   BarChart3, BookMarked, ChevronRight, FileText, FolderKanban, Gauge, Home, LibraryBig, LogOut, Menu, Moon, Network,
   PanelLeftClose, PanelLeftOpen, Plus, ScrollText, Search, Settings, Sun, User, X,
 } from "lucide-react";
-import { DOCUMENTS, PROJECTS, REPORTS } from "@/lib/mock-data";
+import { useQuery } from "@tanstack/react-query";
+import { REPORTS } from "@/lib/mock-data";
+import { getProjects, logout } from "@/lib/api";
 import { cx } from "@/components/ui";
 import { useApp } from "@/lib/store";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -40,10 +42,12 @@ const LABELS: Record<string, string> = {
 
 function Breadcrumbs({ path }: { path: string }) {
   const parts = path.split("/").filter(Boolean);
+  const { data: projects } = useQuery({ queryKey: ["projects"], queryFn: getProjects, enabled: parts.includes("projects") });
   const crumbs = parts.map((p, i) => ({
     // "research" and project-level "reports" are path segments, not pages, so they are not links.
     href: p === "research" || (p === "reports" && parts.includes("projects")) ? "" : "/" + parts.slice(0, i + 1).join("/"),
-    label: LABELS[p] ?? PROJECTS.find((x) => x.id === p)?.name ?? DOCUMENTS.find((x) => x.id === p)?.title ?? REPORTS.find((x) => x.id === p)?.title ?? (p.startsWith("s-") ? "Run" : p),
+    label: LABELS[p] ?? projects?.find((x) => x.id === p)?.name ?? REPORTS.find((x) => x.id === p)?.title
+      ?? (p.startsWith("s-") ? "Run" : parts[i - 1] === "sources" ? "Document" : p),
   })).filter((c) => !(c.label === "Research" && parts.includes("projects")));
   return (
     <nav aria-label="Breadcrumb" className="hidden min-w-0 lg:block">
@@ -154,7 +158,7 @@ export function Shell({ children }: { children: ReactNode }) {
               {dark ? <Sun className="size-[18px]" /> : <Moon className="size-[18px]" />}
             </button>
             <button
-              onClick={() => { set({ signedIn: false }); router.push("/"); }}
+              onClick={() => { logout().finally(() => { set({ signedIn: false }); router.push("/"); }); }}
               className="flex h-10 items-center gap-2 rounded-lg px-2 text-sm hover:bg-surface-2"
               aria-label="Sign out"
             >

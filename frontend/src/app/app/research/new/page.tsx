@@ -4,14 +4,14 @@ import { Suspense, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Link2, Paperclip, Plus, X } from "lucide-react";
 import { Badge, Button, Card, Field, PageHeader, cx, inputCls } from "@/components/ui";
-import { getDocuments, getProjects } from "@/lib/mock-api";
+import { getDocuments, getProjects, uploadDocument } from "@/lib/api";
 import { pickResult, type ModeId } from "@/lib/mock-data";
 import { MODES, modeById } from "@/lib/modes";
 import { STYLES } from "@/lib/citations";
 import { useApp, type ResearchFilters } from "@/lib/store";
 
-const ACCEPT = ".pdf,.docx,.txt,.pptx,.csv,.xlsx,.json,.png,.jpg";
-const MAX_MB = 25; // shortcut: illustrative client-side limit until upload limits are approved (gap analysis §5.2)
+const ACCEPT = ".pdf,.docx,.txt,.md";
+const MAX_MB = 25; // same limit the backend enforces
 const QUICK_PLAN = ["Understand the question", "Retrieve evidence from selected sources", "Draft answer with citations", "Validate every citation"];
 
 const DEFAULT_FILTERS: ResearchFilters = {
@@ -28,9 +28,10 @@ function Composer() {
 
   const [question, setQuestion] = useState(params.get("q") ?? "");
   const [mode, setMode] = useState<ModeId>((params.get("mode") as ModeId) ?? "quick");
-  const [projectId, setProjectId] = useState(params.get("project") ?? "p-rag-health");
+  const [chosen, setProjectId] = useState(params.get("project") ?? "");
+  const projectId = chosen || projects.data?.[0]?.id || "";
   const [selected, setSelected] = useState<string[]>([]);
-  const [files, setFiles] = useState<{ name: string; size: number; error?: string }[]>([]);
+  const [files, setFiles] = useState<{ name: string; size: number; error?: string; file: File }[]>([]);
   const [urls, setUrls] = useState<string[]>([]);
   const [urlDraft, setUrlDraft] = useState("");
   const [urlError, setUrlError] = useState("");
@@ -45,9 +46,9 @@ function Composer() {
     const exts = ACCEPT.split(",");
     setFiles((cur) => [...cur, ...Array.from(list).map((file) => {
       const ext = "." + file.name.split(".").pop()?.toLowerCase();
-      if (!exts.includes(ext)) return { name: file.name, size: file.size, error: "Unsupported file type" };
-      if (file.size > MAX_MB * 1024 * 1024) return { name: file.name, size: file.size, error: `Larger than ${MAX_MB} MB` };
-      return { name: file.name, size: file.size };
+      if (!exts.includes(ext)) return { name: file.name, size: file.size, file, error: "Unsupported file type" };
+      if (file.size > MAX_MB * 1024 * 1024) return { name: file.name, size: file.size, file, error: `Larger than ${MAX_MB} MB` };
+      return { name: file.name, size: file.size, file };
     })]);
   };
 
@@ -60,18 +61,25 @@ function Composer() {
   };
 
   const [submitting, setSubmitting] = useState(false);
-  const submit = (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return; // prevent duplicate submission
     if (question.trim().length < 8) return setError("Describe your question in a few more words (at least 8 characters).");
+    if (!projectId) return setError("Create a project first: answers and documents are saved inside a project.");
     setSubmitting(true);
     const m = modeById(mode);
+    // Upload new files into the project first; the run page waits for them to finish processing.
+    const uploaded: string[] = [];
+    for (const x of files.filter((f) => !f.error)) {
+      try { uploaded.push((await uploadDocument(projectId, x.file)).doc.id); }
+      catch (err) { setSubmitting(false); return setError(`${x.name}: ${(err as Error).message}`); }
+    }
     const id = `s-${Date.now().toString(36)}`;
     addSession({
       id, question: question.trim(), mode, projectId, createdAt: new Date().toISOString(),
       status: m.needsPlan ? "planning" : "running",
       plan: m.needsPlan ? pickResult(question).plan : QUICK_PLAN,
-      filters, attachments: [...selected, ...files.filter((x) => !x.error).map((x) => x.name)], urls,
+      filters, attachments: [...selected, ...uploaded], urls,
     });
     router.push(`/app/projects/${projectId}/research/${id}`);
   };
@@ -106,7 +114,7 @@ function Composer() {
                 <span className="mt-1 block text-xs text-muted">{m.blurb}</span>
                 <span className="mt-2 flex flex-wrap gap-1">
                   {m.needsPlan && <Badge>Plan review</Badge>}
-                  <Badge>Backend: {m.backendPhase}</Badge>
+                  <Badge>{m.backendPhase === "Live" ? "Live" : `Backend: ${m.backendPhase}`}</Badge>
                 </span>
               </label>
             ))}
@@ -126,8 +134,8 @@ function Composer() {
               <ul className="flex flex-col gap-1">
                 {projectDocs.map((d) => (
                   <li key={d.id}><label className="flex min-h-10 items-center gap-3 rounded-lg px-2 text-sm hover:bg-surface-2">
-                    <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={selected.includes(d.title)}
-                      onChange={(e) => setSelected((s) => e.target.checked ? [...s, d.title] : s.filter((x) => x !== d.title))} />
+                    <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={selected.includes(d.id)}
+                      onChange={(e) => setSelected((s) => e.target.checked ? [...s, d.id] : s.filter((x) => x !== d.id))} />
                     {d.title}</label></li>
                 ))}
               </ul>
@@ -139,21 +147,21 @@ function Composer() {
               <p className="mb-2 text-sm font-medium">Upload files</p>
               <label className="flex min-h-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-line px-3 text-center text-sm text-muted hover:border-primary/50 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent">
                 <Paperclip className="size-5" /> Choose files or drop them here
-                <span className="text-xs">PDF, DOCX, TXT, PPTX, CSV, Excel, JSON, images · up to {MAX_MB} MB</span>
+                <span className="text-xs">PDF, DOCX, TXT · up to {MAX_MB} MB · added to the project</span>
                 <input type="file" multiple accept={ACCEPT} className="sr-only" onChange={(e) => addFiles(e.target.files)} />
               </label>
               <ul className="mt-2 flex flex-col gap-1 text-sm">
                 {files.map((x, i) => (
                   <li key={i} className="flex items-center justify-between gap-2 rounded-lg bg-surface-2 px-3 py-1.5">
                     <span className="truncate">{x.name} <span className="text-muted">· {(x.size / 1024).toFixed(0)} KB</span>
-                      {x.error ? <span className="ml-1 text-danger">· {x.error}</span> : <span className="ml-1 text-muted">· uploads when you start (Phase 2)</span>}</span>
+                      {x.error ? <span className="ml-1 text-danger">· {x.error}</span> : <span className="ml-1 text-muted">· uploads when you start</span>}</span>
                     <button type="button" onClick={() => setFiles((fs) => fs.filter((_, j) => j !== i))} aria-label={`Remove ${x.name}`}><X className="size-4" /></button>
                   </li>
                 ))}
               </ul>
             </div>
             <div>
-              <p className="mb-2 text-sm font-medium">Add URLs</p>
+              <p className="mb-2 text-sm font-medium">Add URLs <span className="font-normal text-muted">(fetched from Phase 3)</span></p>
               <div className="flex gap-2">
                 <label className="sr-only" htmlFor="url-in">URL</label>
                 <input id="url-in" className={cx(inputCls, "flex-1")} placeholder="https://…" value={urlDraft} onChange={(e) => setUrlDraft(e.target.value)}
@@ -212,7 +220,7 @@ function Composer() {
         </Card>
 
         <div className="flex flex-wrap items-center justify-end gap-3">
-          <p className="max-w-md text-sm text-muted">{modeById(mode).needsPlan ? "You will review the plan before anything runs." : "Runs immediately with a bounded search."} Once the backend exists, your question and selected sources are sent to the configured AI provider; Settings shows which one.</p>
+          <p className="max-w-md text-sm text-muted">{modeById(mode).needsPlan ? "You will review the plan before anything runs." : "Runs immediately with a bounded search."} Answers built from your documents use the local model unless the project allows cloud AI.</p>
           <Button type="submit" disabled={submitting} className="min-h-11 px-6">{modeById(mode).needsPlan ? "Create plan" : "Start research"}</Button>
         </div>
       </form>

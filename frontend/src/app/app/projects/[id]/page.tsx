@@ -1,12 +1,12 @@
 "use client";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileText, Plus, ScrollText } from "lucide-react";
-import { Badge, ButtonLink, Card, PageHeader, StateView } from "@/components/ui";
+import { Badge, ButtonLink, Card, PageHeader, Skeleton, StateView } from "@/components/ui";
 import { DocStatus } from "@/components/DocStatus";
-import { getDocuments } from "@/lib/mock-api";
-import { PROJECTS, REPORTS } from "@/lib/mock-data";
+import { getDocuments, getProject, setAllowCloud } from "@/lib/api";
+import { REPORTS } from "@/lib/mock-data";
 import { modeById } from "@/lib/modes";
 import { useApp } from "@/lib/store";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -14,10 +14,13 @@ import { useHydrated } from "@/lib/use-hydrated";
 export default function ProjectPage() {
   const { id } = useParams<{ id: string }>();
   const hydrated = useHydrated();
-  const project = PROJECTS.find((p) => p.id === id);
+  const qc = useQueryClient();
+  const { data: project, isLoading } = useQuery({ queryKey: ["project", id], queryFn: () => getProject(id), retry: false });
+  const cloud = useMutation({ mutationFn: (v: boolean) => setAllowCloud(id, v), onSuccess: (p) => qc.setQueryData(["project", id], p) });
   const allSessions = useApp((s) => s.sessions);
   const sessions = allSessions.filter((x) => x.projectId === id); // filter outside the selector: a new array per call loops in zustand v5
   const docs = useQuery({ queryKey: ["documents", id], queryFn: () => getDocuments(id) });
+  if (isLoading) return <Skeleton className="h-64" />;
   if (!project) return <StateView state="denied" action={<ButtonLink href="/app/projects" variant="secondary">All projects</ButtonLink>} />;
   const reports = REPORTS.filter((r) => r.projectId === id);
 
@@ -49,6 +52,15 @@ export default function ProjectPage() {
           )}
         </section>
         <section className="min-w-0">
+          <Card className="mb-6 p-4">
+            <label className="flex items-start gap-3 text-sm">
+              <input type="checkbox" className="mt-0.5 size-4 accent-[var(--primary)]" checked={project.allowCloud} disabled={cloud.isPending}
+                onChange={(e) => cloud.mutate(e.target.checked)} />
+              <span><span className="font-medium">Allow cloud AI to read my uploaded documents</span>
+                <span className="mt-1 block text-xs text-muted">Off: answers from your documents use the local model on your computer (slower, private).
+                  On: Gemini may be used. On the free tier Google may use what you send to improve its products, and people may review it.</span></span>
+            </label>
+          </Card>
           <h2 className="mb-3 font-semibold">Sources</h2>
           <Card className="p-0"><ul className="divide-y divide-line">
             {docs.data?.map((d) => (

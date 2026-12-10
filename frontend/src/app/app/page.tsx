@@ -7,7 +7,7 @@ import { ArrowRight, FileText, FolderKanban, FolderPlus, ShieldCheck, Sparkles, 
 import { Badge, Button, ButtonLink, Card, PageHeader, Skeleton } from "@/components/ui";
 import { useHydrated } from "@/lib/use-hydrated";
 import { DocStatus } from "@/components/DocStatus";
-import { getDocuments, getProjects } from "@/lib/mock-api";
+import { getDocuments, getProjects } from "@/lib/api";
 import { CANNED_RESULTS } from "@/lib/mock-data";
 import { modeById } from "@/lib/modes";
 import { useApp } from "@/lib/store";
@@ -44,7 +44,7 @@ export default function Dashboard() {
     <div className="mx-auto max-w-6xl">
       <Suspense><Welcome /></Suspense>
       <PageHeader title="Dashboard" sub="Pick up where you left off, or start a new question."
-        actions={<><ButtonLink href="/app/projects/p-rag-health/sources" variant="secondary"><Upload className="size-4" /> Upload document</ButtonLink>
+        actions={<><ButtonLink href={projects.data?.[0] ? `/app/projects/${projects.data[0].id}/sources` : "/app/projects?new=1"} variant="secondary"><Upload className="size-4" /> Upload document</ButtonLink>
           <ButtonLink href="/app/projects?new=1" variant="secondary"><FolderPlus className="size-4" /> Create project</ButtonLink></>} />
 
       <Card className="mb-8">

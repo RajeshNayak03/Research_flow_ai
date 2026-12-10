@@ -4,6 +4,43 @@ Newest first. Every change to the project folder or repository is listed here.
 
 ## 2026-12-10
 
+### CR-0011 — RAG pipeline and research agents
+
+New `ai_engine/` package: ingestion with page provenance, local BGE embeddings, embedded Qdrant, BM25 + dense with RRF, BGE reranker, cited answers, claim verification, LangGraph research loop and an evaluation harness. Record: `2026-12-10_11_rag-and-agents.md`.
+
+| Action | From | To |
+|---|---|---|
+| Added | — | `ai_engine/`, `docs/AI_ENGINE_INTERFACE.md`, `changes/2026-12-10_11_rag-and-agents.md` |
+| Updated | `.gitignore` | Python caches and `data/` ignored |
+
+### CR-0010 — Model gateway and external API clients
+
+LiteLLM gateway (Gemini free tier first, local Qwen fallback, uploads local-only) and free academic/web search clients, with offline tests. See `2026-12-10_10_llm-gateway.md` and `docs/LLM_GATEWAY.md`.
+
+| Action | From | To |
+|---|---|---|
+| Added | — | `llm_gateway/`, `external_apis/`, `docs/LLM_GATEWAY.md`, `changes/2026-12-10_10_llm-gateway.md` |
+
+### CR-0009 — Phase 2 backend and API (branch `claude/project-thread-n2je9p`)
+
+Owner answered the CR-0008 questions (D-31, D-34, D-36, D-37) and asked to build Phase 2 in parallel threads. This record covers the backend/API thread.
+
+| Action | From | To |
+|---|---|---|
+| Added | — | `backend/` FastAPI app: accounts (one per email), projects, PDF/DOCX/TXT upload with page-exact chunks, cited answers over SSE, model routing (Gemini → local Qwen, uploads local-only by default), usage; 11 API tests |
+| Added | — | `docs/API_CONTRACT.md` |
+| Updated | `frontend/` | login, sign-up, projects, sources, document viewer, composer, quick/document answers and usage use the real API; other modes stay labelled samples until Phase 3 |
+| Added | — | `changes/2026-12-10_08_phase2-proposal.md` (CR-0008) |
+| Updated | `changes/DECISIONS.md` | D-31 to D-38 |
+| Merged | PR #1 (`llm_gateway/`, `external_apis/`) and PR #2 (`ai_engine/`) into this branch | conflicts in `CHANGELOG.md` and `.gitignore` resolved by keeping both sides |
+| Updated | `backend/` | uses `ai_engine` for ingestion, hybrid retrieval, cited answers and deep research, and `llm_gateway` for model calls and usage; adds `mode: "deep"` with claim checks |
+| Updated | `frontend/` | deep research is live (progress, claim checks, limitations); citations open the page with the exact span highlighted |
+| Added | — | `docs/WORKFLOW.md` (D-38) |
+
+### CR-0008 — Phase 2 proposal
+
+Model gateway and privacy routing, Phase 2 scope and decisions D-31 to D-38. See `2026-12-10_08_phase2-proposal.md`.
+
 ### CR-0007 — LLM decision changed to the Gemini free tier
 
 The owner chose the Google Gemini API (free tier) as the main LLM because the budget is $0. Local Qwen 7B/8B via Ollama stays as the fallback, and BGE embeddings and reranker run locally, all behind LiteLLM.

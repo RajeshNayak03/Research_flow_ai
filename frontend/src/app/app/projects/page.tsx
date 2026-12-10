@@ -3,30 +3,29 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense } from "react";
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileText, FolderPlus, ScrollText, Sparkles, Trash2 } from "lucide-react";
 import { Button, ButtonLink, Card, Field, Modal, PageHeader, Skeleton, StateView, inputCls } from "@/components/ui";
-import { useApp } from "@/lib/store";
-import { getProjects } from "@/lib/mock-api";
+import { createProject, deleteProject, getProjects } from "@/lib/api";
 import type { Project } from "@/lib/mock-data";
 
 function ProjectsInner() {
   const { data, isLoading } = useQuery({ queryKey: ["projects"], queryFn: getProjects });
-  const [extra, setExtra] = useState<Project[]>([]);
-  const removed = useApp((s) => s.deletedProjects);
-  const deleteProject = useApp((s) => s.deleteProject);
+  const qc = useQueryClient();
+  const refresh = () => qc.invalidateQueries({ queryKey: ["projects"] });
+  const add = useMutation({ mutationFn: () => createProject(name.trim(), desc.trim()), onSuccess: () => { refresh(); setName(""); setDesc(""); setCreating(false); } });
+  const remove = useMutation({ mutationFn: (id: string) => deleteProject(id), onSuccess: refresh });
   const [creating, setCreating] = useState(useSearchParams().get("new") === "1");
   const [name, setName] = useState("");
   const [desc, setDesc] = useState("");
   const [q, setQ] = useState("");
   const [confirm, setConfirm] = useState<Project | null>(null);
-  const list = [...extra, ...(data ?? [])].filter((p) => !removed.includes(p.id) && p.name.toLowerCase().includes(q.toLowerCase()));
+  const list = (data ?? []).filter((p) => p.name.toLowerCase().includes(q.toLowerCase()));
 
   const create = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
-    setExtra((x) => [{ id: `p-${Date.now()}`, name: name.trim(), description: desc.trim() || "No description", updatedAt: new Date().toISOString().slice(0, 10), sessions: 0, documents: 0, reports: 0 }, ...x]);
-    setName(""); setDesc(""); setCreating(false);
+    if (!name.trim() || add.isPending) return;
+    add.mutate();
   };
 
   return (
@@ -38,8 +37,9 @@ function ProjectsInner() {
           <form onSubmit={create} className="flex flex-col gap-3 sm:flex-row sm:items-end">
             <div className="flex-1"><Field label="Project name"><input autoFocus required className={inputCls} value={name} onChange={(e) => setName(e.target.value)} /></Field></div>
             <div className="flex-1"><Field label="Description (optional)"><input className={inputCls} value={desc} onChange={(e) => setDesc(e.target.value)} /></Field></div>
-            <Button type="submit">Create</Button>
+            <Button type="submit" disabled={add.isPending}>Create</Button>
           </form>
+          {add.error && <p role="alert" className="mt-2 text-sm text-danger">{add.error.message}</p>}
         </Card>
       )}
       <label className="mb-4 flex max-w-sm flex-col gap-1 text-sm"><span className="font-medium">Search projects</span><input className={inputCls} value={q} onChange={(e) => setQ(e.target.value)} /></label>
@@ -75,9 +75,8 @@ function ProjectsInner() {
           </ul>
         )}
       <Modal open={!!confirm} onClose={() => setConfirm(null)} title={`Delete “${confirm?.name}”?`}
-        actions={<Button variant="danger" onClick={() => { deleteProject(confirm!.id); setConfirm(null); }}>Delete project</Button>}>
-        <p>This permanently deletes the project and everything in it: {confirm?.sessions} research sessions, {confirm?.documents} documents with their extracted passages and search index entries, {confirm?.reports} reports, notes and citations.</p>
-        <p className="mt-2">In this preview it is hidden in this browser only.</p>
+        actions={<Button variant="danger" onClick={() => { remove.mutate(confirm!.id); setConfirm(null); }}>Delete project</Button>}>
+        <p>This permanently deletes the project and everything in it: {confirm?.documents} documents with their extracted passages and search index entries, and its saved answers.</p>
       </Modal>
     </div>
   );

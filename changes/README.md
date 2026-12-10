@@ -13,6 +13,7 @@ This folder stores every change made to the project: planning documents, decisio
 | `2026-12-10_02_requirements-inventory.md` | CR-0002: every requirement from both source documents with a proposed ID and phase |
 | `2026-12-10_03_proposed-phase-plan.md` | CR-0003: proposed 4-phase plan (3 split into 3A/3B) |
 | `2026-12-10_05_phase1-frontend.md` | CR-0005: Phase 1 frontend — what was built, decisions, dependencies, tests, limitations |
+| `2026-12-10_10_llm-gateway.md` | CR-0010: model gateway (Gemini + local Qwen) and academic/web API clients |
 | `screenshots/` | Screenshots of the Phase 1 interface taken from automated browser checks |
 
 ## Conventions

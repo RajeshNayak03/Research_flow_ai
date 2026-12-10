@@ -1,0 +1,152 @@
+/*
+ * Real API client (Phase 2). Contract: docs/API_CONTRACT.md. Same-origin `/api/v1` via the rewrite in next.config.ts,
+ * so the httpOnly session cookie travels with every request.
+ * Functions keep the Phase 1 mock names and shapes (Project, SourceDoc) so screens didn't need rewriting.
+ */
+import type { DocStatus, Project, SourceDoc } from "./mock-data";
+
+const BASE = "/api/v1";
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const r = await fetch(BASE + path, {
+    ...init,
+    credentials: "same-origin",
+    headers: init.body instanceof FormData ? init.headers : { "Content-Type": "application/json", ...init.headers },
+  });
+  if (r.status === 401 && typeof window !== "undefined" && !path.startsWith("/auth/")) window.location.assign("/login");
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    const detail = typeof body.detail === "string" ? body.detail : Array.isArray(body.detail) ? body.detail[0]?.msg : undefined;
+    throw new ApiError(r.status, detail ?? (r.status >= 500 ? "Server error. Is the backend running?" : `Request failed (${r.status})`));
+  }
+  return r.status === 204 ? (undefined as T) : r.json();
+}
+
+// ---------- accounts ----------
+export interface User { id: string; email: string; name: string }
+export const register = (name: string, email: string, password: string) =>
+  req<User>("/auth/register", { method: "POST", body: JSON.stringify({ name, email, password }) });
+export const login = (email: string, password: string) =>
+  req<User>("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) });
+export const logout = () => req<void>("/auth/logout", { method: "POST" });
+export const getMe = () => req<User>("/me");
+
+// ---------- projects ----------
+interface ApiProject { id: string; name: string; description: string; created_at: string; allow_cloud_for_documents: boolean; document_count: number }
+export type RealProject = Project & { allowCloud: boolean };
+const toProject = (p: ApiProject): RealProject => ({
+  id: p.id, name: p.name, description: p.description || "No description", updatedAt: p.created_at.slice(0, 10),
+  sessions: 0, documents: p.document_count, reports: 0, allowCloud: p.allow_cloud_for_documents,
+});
+export const getProjects = async () => (await req<{ items: ApiProject[] }>("/projects")).items.map(toProject);
+export const getProject = async (id: string) => toProject(await req<ApiProject>(`/projects/${id}`));
+export const createProject = async (name: string, description: string) =>
+  toProject(await req<ApiProject>("/projects", { method: "POST", body: JSON.stringify({ name, description }) }));
+export const deleteProject = (id: string) => req<void>(`/projects/${id}`, { method: "DELETE" });
+export const setAllowCloud = async (id: string, allow: boolean) =>
+  toProject(await req<ApiProject>(`/projects/${id}`, { method: "PATCH", body: JSON.stringify({ allow_cloud_for_documents: allow }) }));
+
+// ---------- documents ----------
+interface ApiDoc { id: string; project_id: string; filename: string; kind: "pdf" | "docx" | "txt"; size: number; status: string; error: string; pages: number; created_at: string }
+const STATUS: Record<string, DocStatus> = { queued: "uploaded", parsing: "parsing", embedding: "indexing", ready: "ready", failed: "failed" };
+export type RealDoc = SourceDoc & { error: string; pageCount: number };
+const toDoc = (d: ApiDoc): RealDoc => ({
+  id: d.id, projectId: d.project_id, title: d.filename, authors: [], year: Number(d.created_at.slice(0, 4)),
+  venue: "Uploaded document", kind: d.kind, sourceType: "Upload", status: STATUS[d.status] ?? "uploaded",
+  sizeKb: Math.round(d.size / 1024), addedAt: d.created_at.slice(0, 10), pages: [], error: d.error, pageCount: d.pages,
+});
+
+export async function getDocuments(projectId?: string): Promise<RealDoc[]> {
+  // shortcut: no cross-project endpoint yet, so "all documents" is one request per project; add GET /documents if this gets slow
+  const ids = projectId ? [projectId] : (await getProjects()).map((p) => p.id);
+  const lists = await Promise.all(ids.map((id) => req<{ items: ApiDoc[] }>(`/projects/${id}/documents`)));
+  return lists.flatMap((l) => l.items.map(toDoc));
+}
+
+/** Document with its extracted text: one "passage" per indexed chunk, grouped by page. */
+export async function getDocument(id: string): Promise<RealDoc | null> {
+  const d = await req<ApiDoc>(`/documents/${id}`).catch((e) => { if (e instanceof ApiError && e.status === 404) return null; throw e; });
+  if (!d) return null;
+  const doc = toDoc(d);
+  if (d.status !== "ready") return doc;
+  const pages = await Promise.all(Array.from({ length: d.pages }, (_, i) =>
+    req<{ page: number; chunks: { chunk_id: string; text: string }[] }>(`/documents/${id}/pages/${i + 1}`).catch(() => null)));
+  doc.pages = pages.filter((p) => p !== null).map((p) => ({
+    n: p.page, passages: p.chunks.map((c) => ({ id: c.chunk_id, text: c.text, section: `Page ${p.page}` })),
+  }));
+  return doc;
+}
+
+export const uploadDocument = async (projectId: string, file: File) => {
+  const form = new FormData();
+  form.append("file", file);
+  const d = await req<ApiDoc & { duplicate: boolean }>(`/projects/${projectId}/documents/upload`, { method: "POST", body: form });
+  return { doc: toDoc(d), duplicate: d.duplicate };
+};
+export const deleteDocument = (id: string) => req<void>(`/documents/${id}`, { method: "DELETE" });
+
+// ---------- chat (SSE over fetch, because EventSource can't POST) ----------
+export interface Citation {
+  n: number; evidence_id: string; document_id: string; filename: string; page: number; passage: string;
+  char_start: number | null; char_end: number | null;
+}
+export type Verdict = "supported" | "partial" | "contradicted" | "unsupported" | "unverified";
+export interface Claim { text: string; verdict: Verdict; reason: string; citations: number[] }
+export interface ChatResult {
+  answer: string; citations: Citation[]; model: string; provider: "cloud" | "local" | ""; fallback: boolean; fallback_reason: string;
+  /** answered | uncited (no valid citation, so not grounded) | insufficient_evidence | general | completed | partial */
+  status: string; claims: Claim[]; limitations: string[];
+}
+export type ChatEvent =
+  | { event: "retrieval.completed"; data: { passages: Citation[] } }
+  | { event: "model.selected"; data: { provider: string; model: string; fallback: boolean; fallback_reason: string } }
+  | { event: "report.delta"; data: { text: string } }
+  | { event: "research.progress"; data: { type: string; step?: string; message?: string; subquestions?: string[]; count?: number; supported?: number; total?: number } }
+  | { event: "job.completed"; data: ChatResult }
+  | { event: "job.failed"; data: { error: string } };
+
+export async function chat(
+  body: { project_id: string; message: string; mode: "quick" | "document" | "deep"; document_ids?: string[] },
+  onEvent: (e: ChatEvent) => void, signal?: AbortSignal,
+) {
+  const r = await fetch(`${BASE}/chat`, { method: "POST", credentials: "same-origin", signal,
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok || !r.body) {
+    const b = await r.json().catch(() => ({}));
+    throw new ApiError(r.status, typeof b.detail === "string" ? b.detail : "Could not start the answer");
+  }
+  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += value;
+    let i: number;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const e = parseSse(buf.slice(0, i));
+      buf = buf.slice(i + 2);
+      if (e) onEvent(e);
+    }
+  }
+}
+
+export function parseSse(block: string): ChatEvent | null {
+  let event = "", data = "";
+  for (const line of block.split("\n")) {
+    if (line.startsWith("event: ")) event = line.slice(7);
+    else if (line.startsWith("data: ")) data += line.slice(6);
+  }
+  return event && data ? ({ event, data: JSON.parse(data) } as ChatEvent) : null;
+}
+
+// ---------- usage ----------
+export interface UsageInfo {
+  today: { provider: string; kind: string; requests: number; approx_tokens: number }[];
+  gemini: { configured: boolean; model: string; requests_today: number; daily_limit: number };
+  local: { model: string; embed_model: string };
+}
+export const getUsage = () => req<UsageInfo>("/usage");

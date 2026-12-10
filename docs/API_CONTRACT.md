@@ -1,6 +1,6 @@
 # ResearchFlow AI — Phase 2 API contract
 
-Status: **implemented and tested** in `backend/` (11 API tests, fake models). Base URL `http://localhost:8000/api/v1`.
+Status: **implemented and tested** in `backend/` (12 API tests with fake models; retrieval and answers come from `ai_engine/`, model calls from `llm_gateway/`). Base URL `http://localhost:8000/api/v1`.
 The frontend reaches it same-origin through a Next.js rewrite (`/api/*` → `:8000`), so cookies work without CORS.
 OpenAPI: `GET /openapi.json`, interactive docs at `/docs`.
 
@@ -33,25 +33,33 @@ Project: `{id, name, description, created_at, allow_cloud_for_documents (default
 | POST | /projects/{pid}/documents/upload | multipart `file`; PDF/DOCX/TXT checked by magic bytes; ≤ 25 MB; 202 document + `duplicate` flag (same SHA-256 in the project returns the existing one) |
 | GET | /projects/{pid}/documents | `{items: [document]}` |
 | GET/DELETE | /documents/{did} | DELETE removes original file, chunks and vectors |
-| GET | /documents/{did}/pages/{n} | `{document_id, page, pages, chunks: [{chunk_id, text}]}` for the evidence viewer |
+| GET | /documents/{did}/pages/{n} | `{document_id, page, pages, chunks: [{chunk_id, text}]}`: the page's full text (one entry) for the evidence viewer |
 | GET | /documents/{did}/events | SSE `document.status` with the document each time status changes; ends at `ready`/`failed` |
 
 Document: `{id, project_id, filename, kind, size, status: queued|parsing|embedding|ready|failed, error, pages, chunks, created_at}`.
 
 ## Chat (quick and document modes)
-`POST /chat` `{project_id, message, mode: "quick"|"document", document_ids?}` → SSE:
+`POST /chat` `{project_id, message, mode: "quick"|"document"|"deep", document_ids?}` → SSE:
 
 | Event | Data |
 |---|---|
-| `retrieval.completed` | `{passages: [{chunk_id, document_id, filename, page, passage, score}]}` |
+| `retrieval.completed` | `{passages: [passage]}` (quick/document) |
+| `research.progress` | deep mode only: ai_engine status events, e.g. `{type:"status", step, message}` (step: plan, retrieve, synthesize, verify, refine), `{type:"plan", subquestions}`, `{type:"evidence", count}`, `{type:"verification", supported, total}` |
 | `model.selected` | `{provider: cloud|local, model, fallback, fallback_reason}` |
-| `report.delta` | `{text}` streamed answer tokens |
-| `job.completed` | `{message_id, answer, citations: [{n, chunk_id, document_id, filename, page, passage, score}], model, provider, fallback, fallback_reason, sources_used}` |
+| `report.delta` | `{text}`. Grounded answers arrive as one checked delta; general answers stream token by token |
+| `job.completed` | `{message_id, answer, citations: [{n, ...passage}], model, provider, fallback, fallback_reason, status, claims, limitations}` |
 | `job.failed` | `{error}` user-readable |
 
-Rules: the answer cites passages as `[n]`; markers that don't match a retrieved passage are removed. Quick mode searches the
-project's documents when it has any; with none it answers from general knowledge with no citations, and says so.
-Document mode with no ready documents → 409.
+Passage: `{evidence_id, document_id, filename, page, passage, char_start, char_end, score}`; `char_start/char_end` locate the
+passage inside that page's text from `GET /documents/{id}/pages/{n}`.
+
+`status`: `answered`, `uncited` (the model gave no valid citation: not grounded), `insufficient_evidence`, `general` (no documents,
+general knowledge, no citations), and for deep mode `completed` or `partial`. Deep mode adds `claims: [{text, verdict:
+supported|partial|contradicted|unsupported|unverified, reason, citations: [n]}]` and `limitations`.
+
+Rules: the answer cites passages as `[n]`; markers that don't match a retrieved passage are removed. Quick and document mode use
+hybrid retrieval (BM25 + dense + RRF + rerank) over the project's documents; quick mode with no documents answers from general
+knowledge, labelled as unsourced. Document or deep mode with no ready documents → 409.
 
 `GET /projects/{pid}/messages` → saved conversation `{items: [{id, role, mode, content, citations, model, provider, fallback, created_at}]}`.
 
@@ -60,14 +68,11 @@ Document mode with no ready documents → 409.
 - `GET /health/live` → `{status: "ok"}`
 
 ## Model routing (D-30, D-32)
-Prompts containing uploaded text go to the local model unless the project sets `allow_cloud_for_documents`.
-Otherwise Gemini first, local Qwen on any Gemini failure. Fallback never sends private text to the cloud.
-Embeddings are always local (`bge-m3` via Ollama).
+Done by `llm_gateway/` (see `docs/LLM_GATEWAY.md`) and `docs/WORKFLOW.md` §A. Prompts containing uploaded text go to local Qwen
+unless the project sets `allow_cloud_for_documents`; otherwise Gemini first, local Qwen on any Gemini failure. Embeddings and
+reranking are always local. Every model attempt is written to the Usage table through `llm_gateway.set_usage_sink`.
 
-## Integration points for the other Phase 2 threads
-- **Model gateway** — `backend/app/llm.py`: `stream_chat(user_id, messages, private, allow_cloud)` (async generator of
-  `{"type":"model",...}` then `{"type":"delta","text"}`), `embed(user_id, texts) -> list[vector]`, `ModelUnavailable`.
-  Replace the internals freely; keep these signatures, or tell the backend thread.
-- **RAG** — `backend/app/ingest.py`: `process(doc_id, bytes)` updates `Document.status` and writes `Chunk` rows + Qdrant points
-  with payload `{user_id, project_id, document_id}`; `delete_vectors(doc_id)`. `backend/app/rag.py`: `retrieve(db, user_id,
-  project_id, query, document_ids) -> passages`, `build_messages`, `citations`, `strip_invalid`.
+## Module boundaries
+- `backend/`: users, sessions, projects, uploads, authorization, SSE. Checks ownership before every `ai_engine` call.
+- `ai_engine/`: parsing, chunking, embeddings, Qdrant index, hybrid retrieval, cited answers, research agents (`docs/AI_ENGINE_INTERFACE.md`).
+- `llm_gateway/`: every LLM call, routing, fallback, usage (`docs/LLM_GATEWAY.md`).

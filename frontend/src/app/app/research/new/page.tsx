@@ -114,7 +114,7 @@ function Composer() {
                 <span className="mt-1 block text-xs text-muted">{m.blurb}</span>
                 <span className="mt-2 flex flex-wrap gap-1">
                   {m.needsPlan && <Badge>Plan review</Badge>}
-                  <Badge>Backend: {m.backendPhase}</Badge>
+                  <Badge>{m.backendPhase === "Live" ? "Live" : `Backend: ${m.backendPhase}`}</Badge>
                 </span>
               </label>
             ))}

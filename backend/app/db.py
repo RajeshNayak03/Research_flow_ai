@@ -88,8 +88,9 @@ class Message(Base):
 class Usage(Base):
     __tablename__ = "usage"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    kind: Mapped[str] = mapped_column(String)  # chat | embed
+    # shortcut: nullable because ai_engine's internal model calls don't carry a user id; fine for a single-user app
+    user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=True)
+    kind: Mapped[str] = mapped_column(String)  # gateway purpose: answer | plan | rewrite | verify | general
     provider: Mapped[str] = mapped_column(String)
     model: Mapped[str] = mapped_column(String)
     approx_tokens: Mapped[int] = mapped_column(Integer, default=0)

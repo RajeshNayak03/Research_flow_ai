@@ -1,17 +1,18 @@
 import os
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+ROOT = Path(__file__).resolve().parents[2]
+load_dotenv(ROOT / "backend" / ".env")
+# llm_gateway/ and ai_engine/ are folders of this repo, not installed packages. ai_engine/ goes first so
+# `import ai_engine` finds the real package (ai_engine/ai_engine), not the outer folder as a namespace.
+sys.path[:0] = [str(ROOT / "ai_engine"), str(ROOT)]
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-CLOUD_MODEL = os.getenv("CLOUD_MODEL", "gemini/gemini-flash-latest")
+DATA_DIR = Path(os.getenv("DATA_DIR", str(ROOT / "backend" / "data")))
+os.environ.setdefault("RF_DATA_DIR", str(DATA_DIR))  # ai_engine keeps its Qdrant index next to our database
 GEMINI_DAILY_LIMIT = int(os.getenv("GEMINI_DAILY_LIMIT", "250"))
-LOCAL_MODEL = os.getenv("LOCAL_MODEL", "ollama/qwen3:8b")
-EMBED_MODEL = os.getenv("EMBED_MODEL", "ollama/bge-m3")
-OLLAMA_BASE = os.getenv("OLLAMA_BASE", "http://localhost:11434")
-DATA_DIR = Path(os.getenv("DATA_DIR", "./data"))
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 SESSION_DAYS = 14

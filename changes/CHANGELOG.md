@@ -32,6 +32,10 @@ Owner answered the CR-0008 questions (D-31, D-34, D-36, D-37) and asked to build
 | Updated | `frontend/` | login, sign-up, projects, sources, document viewer, composer, quick/document answers and usage use the real API; other modes stay labelled samples until Phase 3 |
 | Added | — | `changes/2026-12-10_08_phase2-proposal.md` (CR-0008) |
 | Updated | `changes/DECISIONS.md` | D-31 to D-38 |
+| Merged | PR #1 (`llm_gateway/`, `external_apis/`) and PR #2 (`ai_engine/`) into this branch | conflicts in `CHANGELOG.md` and `.gitignore` resolved by keeping both sides |
+| Updated | `backend/` | uses `ai_engine` for ingestion, hybrid retrieval, cited answers and deep research, and `llm_gateway` for model calls and usage; adds `mode: "deep"` with claim checks |
+| Updated | `frontend/` | deep research is live (progress, claim checks, limitations); citations open the page with the exact span highlighted |
+| Added | — | `docs/WORKFLOW.md` (D-38) |
 
 ### CR-0008 — Phase 2 proposal
 

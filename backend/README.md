@@ -1,23 +1,25 @@
 # ResearchFlow backend (Phase 2)
 
-FastAPI + SQLite + embedded Qdrant + LiteLLM. No Docker needed. API contract: `../docs/API_CONTRACT.md`.
+FastAPI + SQLite. Retrieval and answers come from `../ai_engine`, every model call goes through `../llm_gateway`.
+No Docker needed. API contract: `../docs/API_CONTRACT.md`. Workflow: `../docs/WORKFLOW.md`.
 
 ## Run (Windows, PowerShell)
 ```powershell
 cd backend
 python -m venv .venv; .venv\Scripts\Activate.ps1
+# GPU (RTX 3050): install PyTorch with CUDA first, using the command from https://pytorch.org/get-started/locally/
 pip install -r requirements.txt
-copy .env.example .env      # then add GEMINI_API_KEY (optional) and your Qwen model name
-ollama pull bge-m3          # local embeddings
-uvicorn app.main:app --reload --port 8000
+copy .env.example .env      # add GEMINI_API_KEY (optional) and your Qwen model name from `ollama list`
+uvicorn app.main:app --port 8000
 ```
-Run the frontend (`cd ../frontend; npm run dev`) and open http://localhost:3000.
+Keep Ollama running. The first upload downloads the BGE embedding and reranker models (about 3 GB) from Hugging Face.
+Then run the frontend (`cd ..\frontend; npm run dev`) and open http://localhost:3000.
 
 ## Test
 ```powershell
 python -m pytest -q
 ```
-Tests use fake models, so they need neither Ollama nor a Gemini key.
+Tests use fake models, so they need neither Ollama, the BGE models nor a Gemini key.
 
-Data (SQLite DB, Qdrant index, uploaded files) lives in `backend/data/`, which is git-ignored. Run one server process only:
-embedded Qdrant locks its folder.
+Data (SQLite DB, Qdrant index, uploaded files) lives in `backend/data/`, which is git-ignored. Run a single server
+process: embedded Qdrant locks its folder.

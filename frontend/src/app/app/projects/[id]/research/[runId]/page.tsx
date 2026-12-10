@@ -273,7 +273,7 @@ export default function RunPage() {
     return <StateView state="denied" action={<ButtonLink href="/app/research/new" variant="secondary">Start a new research task</ButtonLink>} />;
   }
   const mode = modeById(session.mode);
-  const live = session.mode === "quick" || session.mode === "document"; // real backend in Phase 2; other modes stay scripted until 3A
+  const live = ["quick", "document", "deep"].includes(session.mode); // real backend; the other modes stay labelled samples
   const names = session.attachments.map((a) => docs.data?.find((d) => d.id === a)?.title ?? a);
 
   return (

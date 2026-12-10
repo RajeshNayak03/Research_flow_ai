@@ -90,19 +90,27 @@ export const uploadDocument = async (projectId: string, file: File) => {
 export const deleteDocument = (id: string) => req<void>(`/documents/${id}`, { method: "DELETE" });
 
 // ---------- chat (SSE over fetch, because EventSource can't POST) ----------
-export interface Citation { n: number; chunk_id: string; document_id: string; filename: string; page: number; passage: string }
+export interface Citation {
+  n: number; evidence_id: string; document_id: string; filename: string; page: number; passage: string;
+  char_start: number | null; char_end: number | null;
+}
+export type Verdict = "supported" | "partial" | "contradicted" | "unsupported" | "unverified";
+export interface Claim { text: string; verdict: Verdict; reason: string; citations: number[] }
 export interface ChatResult {
   answer: string; citations: Citation[]; model: string; provider: "cloud" | "local" | ""; fallback: boolean; fallback_reason: string;
+  /** answered | uncited (no valid citation, so not grounded) | insufficient_evidence | general | completed | partial */
+  status: string; claims: Claim[]; limitations: string[];
 }
 export type ChatEvent =
   | { event: "retrieval.completed"; data: { passages: Citation[] } }
   | { event: "model.selected"; data: { provider: string; model: string; fallback: boolean; fallback_reason: string } }
   | { event: "report.delta"; data: { text: string } }
+  | { event: "research.progress"; data: { type: string; step?: string; message?: string; subquestions?: string[]; count?: number; supported?: number; total?: number } }
   | { event: "job.completed"; data: ChatResult }
   | { event: "job.failed"; data: { error: string } };
 
 export async function chat(
-  body: { project_id: string; message: string; mode: "quick" | "document"; document_ids?: string[] },
+  body: { project_id: string; message: string; mode: "quick" | "document" | "deep"; document_ids?: string[] },
   onEvent: (e: ChatEvent) => void, signal?: AbortSignal,
 ) {
   const r = await fetch(`${BASE}/chat`, { method: "POST", credentials: "same-origin", signal,

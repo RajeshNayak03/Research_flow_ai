@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { Cloud, Copy, Cpu, Loader2, RotateCcw, Square } from "lucide-react";
 import { Badge, Button, Card, StateView, Toast, cx } from "@/components/ui";
-import { chat, getDocuments, type ChatResult, type Citation } from "@/lib/api";
+import { chat, getDocuments, type ChatResult, type Citation, type Verdict } from "@/lib/api";
 import { useApp, type Session } from "@/lib/store";
 import { useToast } from "@/lib/use-toast";
 
@@ -35,9 +35,10 @@ export function LiveAnswer({ session }: { session: Session }) {
         }
       }
       setStage("Searching your documents");
-      await chat({ project_id: session.projectId, message: session.question, mode: session.mode === "document" ? "document" : "quick",
+      await chat({ project_id: session.projectId, message: session.question, mode: session.mode === "document" || session.mode === "deep" ? session.mode : "quick",
         document_ids: session.attachments.length ? session.attachments : undefined }, (e) => {
         if (e.event === "retrieval.completed") setStage(e.data.passages.length ? `Found ${e.data.passages.length} relevant passages · writing the answer` : "No document passages used · writing the answer");
+        if (e.event === "research.progress") setStage(progressText(e.data));
         if (e.event === "model.selected") setMeta(e.data as Meta);
         if (e.event === "report.delta") setText((t) => t + e.data.text);
         if (e.event === "job.completed") update(session.id, { status: "completed", result: e.data });
@@ -88,10 +89,28 @@ export function LiveAnswer({ session }: { session: Session }) {
           {r && (
             <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-line pt-4">
               <Button variant="secondary" onClick={() => navigator.clipboard.writeText(toMarkdown(session.question, r)).then(() => show("Answer copied with sources"))}><Copy className="size-4" /> Copy</Button>
-              {cites.length === 0 && <span className="text-sm text-muted">No document passages were cited in this answer.</span>}
+              {r.status === "uncited" && <span className="text-sm text-warn">The model gave no valid citation, so this answer is not grounded in your documents.</span>}
+              {r.status === "general" && <span className="text-sm text-muted">No documents in this project yet: general answer without sources.</span>}
+              {r.status === "partial" && <span className="text-sm text-warn">Some claims could not be verified; see the claim checks below.</span>}
             </div>
           )}
         </Card>
+      )}
+      {r && r.claims.length > 0 && (
+        <Card className="p-0">
+          <h2 className="border-b border-line px-4 py-3 font-semibold">Claim checks ({r.claims.filter((c) => c.verdict === "supported").length} of {r.claims.length} supported)</h2>
+          <ul className="divide-y divide-line">
+            {r.claims.map((c, i) => (
+              <li key={i} className="flex flex-col gap-1 p-4 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+                <span className="min-w-0"><span className="block">{c.text.replace(/\[\d+\]/g, "")}</span>{c.reason && <span className="block text-xs text-muted">{c.reason}</span>}</span>
+                <Badge className={cx("shrink-0 capitalize", VERDICT[c.verdict])}>{c.verdict}</Badge>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+      {r && r.limitations.length > 0 && (
+        <Card><h2 className="font-semibold">Limitations</h2><ul className="mt-2 list-disc space-y-1 pl-5 text-sm">{r.limitations.map((l) => <li key={l}>{l}</li>)}</ul></Card>
       )}
       {cites.length > 0 && (
         <Card className="p-0">
@@ -104,6 +123,18 @@ export function LiveAnswer({ session }: { session: Session }) {
       <Toast message={toast} />
     </div>
   );
+}
+
+const VERDICT: Record<Verdict, string> = {
+  supported: "border-success/50 text-success", partial: "border-warn/50 text-warn", contradicted: "border-danger/50 text-danger",
+  unsupported: "border-danger/50 text-danger", unverified: "text-muted",
+};
+
+function progressText(e: { type: string; step?: string; message?: string; subquestions?: string[]; count?: number; supported?: number; total?: number }) {
+  if (e.type === "plan" && e.subquestions) return `Planned ${e.subquestions.length} sub-questions`;
+  if (e.type === "evidence") return `Collected ${e.count} evidence passages`;
+  if (e.type === "verification") return `Verified ${e.supported} of ${e.total} claims`;
+  return e.message ?? e.step ?? "Working";
 }
 
 function ModelBadge({ meta }: { meta: Meta }) {
@@ -126,7 +157,7 @@ function Source({ c, projectId, active, onFocus }: { c: Citation; projectId: str
       <div className="min-w-0 flex-1">
         <p className="font-medium">{c.filename} <span className="font-normal text-muted">· page {c.page}</span></p>
         <p className={cx("mt-1 text-sm text-ink-2", !active && "line-clamp-2")}>{c.passage}</p>
-        <Link href={`/app/projects/${projectId}/sources/${c.document_id}?page=${c.page}&passage=${c.chunk_id}`} className="mt-1 inline-block text-sm text-primary underline">Open in document</Link>
+        <Link href={`/app/projects/${projectId}/sources/${c.document_id}?page=${c.page}${c.char_start != null ? `&start=${c.char_start}&end=${c.char_end}` : ""}`} className="mt-1 inline-block text-sm text-primary underline">Open in document</Link>
       </div>
     </li>
   );

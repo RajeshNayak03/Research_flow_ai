@@ -4,9 +4,9 @@ export interface ModeDef { id: ModeId; label: string; blurb: string; needsPlan: 
 
 // Modes from the requirements (MS §5.3). needsPlan = shows an editable plan for approval before running.
 export const MODES: ModeDef[] = [
-  { id: "quick", label: "Quick answer", blurb: "Fast answer with relevant citations.", needsPlan: false, backendPhase: "Phase 2" },
-  { id: "document", label: "Document research", blurb: "Answers only from the files you select.", needsPlan: false, backendPhase: "Phase 2" },
-  { id: "deep", label: "Deep research", blurb: "Multi-step investigation across many sources.", needsPlan: true, backendPhase: "Phase 3A" },
+  { id: "quick", label: "Quick answer", blurb: "Fast answer with relevant citations.", needsPlan: false, backendPhase: "Live" },
+  { id: "document", label: "Document research", blurb: "Answers only from the files you select.", needsPlan: false, backendPhase: "Live" },
+  { id: "deep", label: "Deep research", blurb: "Plans sub-questions over your documents, then checks every claim.", needsPlan: false, backendPhase: "Live" },
   { id: "academic", label: "Academic research", blurb: "Peer-reviewed literature and scholarly evidence.", needsPlan: true, backendPhase: "Phase 3A" },
   { id: "comparative", label: "Comparative", blurb: "Compare technologies, products, studies or viewpoints.", needsPlan: true, backendPhase: "Phase 3A" },
   { id: "factcheck", label: "Fact check", blurb: "Check whether a specific claim is supported.", needsPlan: false, backendPhase: "Phase 3A" },

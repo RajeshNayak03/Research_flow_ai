@@ -1,27 +1,45 @@
-import hashlib
-import math
+import json
+import re
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, db as dbm, ingest, llm
+from app import config, db as dbm  # app.config puts the repo root on sys.path first
+import ai_engine
+from ai_engine import llm as engine_llm
+from ai_engine.retrieval.store import Store
+from llm_gateway import gateway
+import llm_gateway.config as gw_config
+
+ENGINE_TESTS = config.ROOT / "ai_engine" / "tests"
 
 
-def fake_vec(text: str, dim: int = 64) -> list[float]:
-    v = [0.0] * dim
-    for w in text.lower().split():
-        v[int(hashlib.md5(w.strip(".,?").encode()).hexdigest(), 16) % dim] += 1
-    n = math.sqrt(sum(x * x for x in v)) or 1
-    return [x / n for x in v]
+def _engine_fakes():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("engine_fakes", ENGINE_TESTS / "conftest.py")
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    return mod
 
 
-class FakeLLM:
-    """Records which models were called; can be told to fail for a provider."""
+fakes = _engine_fakes()
+
+
+class RecordingLLM(fakes.ScriptedLLM):
+    """ai_engine's scripted model, plus the gateway route each call would take."""
+
+    def __call__(self, messages, *, purpose, json_mode=False, private=False, allow_cloud=False):
+        text, meta = super().__call__(messages, purpose=purpose, json_mode=json_mode, private=private, allow_cloud=allow_cloud)
+        route = gateway.targets(private, allow_cloud, purpose)
+        self.calls[-1]["route"] = [t.provider for t in route]
+        return text, {**meta, "provider": route[0].provider, "model": route[0].model}
+
+
+class FakeLitellm:
+    """Streams a fixed reply for the gateway's general (no documents) path."""
 
     def __init__(self):
         self.calls, self.fail = [], set()
-        self.reply = "Transformers use attention [1]. Bogus citation [9]."
 
     async def acompletion(self, model, messages, **kw):
         self.calls.append({"model": model, "messages": messages})
@@ -29,29 +47,31 @@ class FakeLLM:
             raise ConnectionError("down")
 
         async def gen():
-            for word in self.reply.split(" "):
-                yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=word + " "))])
+            for w in "RAG means retrieval augmented generation.".split(" "):
+                yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=w + " "))])
         return gen()
-
-    def embedding(self, model, input, **kw):
-        return SimpleNamespace(data=[{"embedding": fake_vec(t)} for t in input])
 
 
 @pytest.fixture
 def fake(monkeypatch, tmp_path):
-    f = FakeLLM()
-    monkeypatch.setattr(llm.litellm, "acompletion", f.acompletion)
-    monkeypatch.setattr(llm.litellm, "embedding", f.embedding)
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(config, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(gw_config, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(gw_config, "CLOUD_RETRIES", 0, raising=False)
+    lite = FakeLitellm()
+    monkeypatch.setattr(gateway.litellm, "acompletion", lite.acompletion)
+    model = RecordingLLM()
+    engine_llm.set_llm(model)
+    ai_engine.configure(Store(fakes.HashEmbedder(), path=":memory:"), fakes.OverlapReranker())
     dbm.init(f"sqlite:///{tmp_path / 't.db'}")
-    ingest.init_qdrant(":memory:")
-    return f
+    yield SimpleNamespace(model=model, lite=lite)
+    engine_llm.set_llm(None)
+    ai_engine.configure(None, None)
 
 
 @pytest.fixture
 def client(fake):
-    with TestClient(__import__("app.main").main.app) as c:
+    from app.main import app
+    with TestClient(app) as c:
         yield c
 
 
@@ -62,28 +82,14 @@ def signup(c, email="a@x.com"):
 
 
 def make_pdf(pages: list[str]) -> bytes:
-    """Minimal valid PDF with one line of text per page."""
-    objs = ["<< /Type /Catalog /Pages 2 0 R >>", None, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
-    kids = []
+    import pymupdf
+    doc = pymupdf.open()
     for text in pages:
-        stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode()
-        objs.append(f"<< /Length {len(stream)} >>\nstream\n{stream.decode()}\nendstream")
-        objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {len(objs)} 0 R >>")
-        kids.append(f"{len(objs)} 0 R")
-    objs[1] = f"<< /Type /Pages /Kids [{' '.join(kids)}] /Count {len(pages)} >>"
-    out, offsets = b"%PDF-1.4\n", []
-    for i, o in enumerate(objs, 1):
-        offsets.append(len(out))
-        out += f"{i} 0 obj\n{o}\nendobj\n".encode()
-    xref = len(out)
-    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
-    out += "".join(f"{o:010d} 00000 n \n" for o in offsets).encode()
-    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode()
-    return out
+        doc.new_page().insert_text((72, 72), text)
+    return doc.tobytes()
 
 
 def events(text: str) -> list[tuple[str, dict]]:
-    import json
     out = []
     for block in text.strip().split("\n\n"):
         lines = dict(l.split(": ", 1) for l in block.splitlines() if not l.startswith(":"))

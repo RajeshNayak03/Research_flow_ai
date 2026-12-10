@@ -3,14 +3,19 @@ import hashlib
 import json
 from contextlib import asynccontextmanager
 from datetime import datetime, time, timezone
+import queue
+import threading
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response, UploadFile
-from fastapi.concurrency import run_in_threadpool
+from fastapi.concurrency import iterate_in_threadpool
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session as DB
+
+import ai_engine
+import llm_gateway.config as gw
 
 from . import config, db as dbm, ingest, llm, rag
 from .auth import check_password, current_user, end_session, hash_password, start_session
@@ -23,7 +28,7 @@ TERMINAL = {"ready", "failed"}
 async def lifespan(_: FastAPI):
     if dbm.engine is None:
         dbm.init()
-        ingest.init_qdrant()
+    llm.install_usage_sink()
     with dbm.SessionLocal() as db:  # uploads interrupted by a restart can't resume; say so instead of hanging
         db.query(Document).filter(Document.status.notin_(TERMINAL)).update(
             {"status": "failed", "error": "Interrupted by a server restart. Upload again."})
@@ -61,7 +66,7 @@ class ProjectPatch(BaseModel):
 class ChatIn(BaseModel):
     project_id: str
     message: str = Field(min_length=1, max_length=4000)
-    mode: Literal["quick", "document"] = "quick"
+    mode: Literal["quick", "document", "deep"] = "quick"
     document_ids: list[str] | None = None
 
 
@@ -163,11 +168,12 @@ def delete_project(pid: str, user: User = Depends(current_user), db: DB = Depend
 
 # ---------- documents ----------
 def _upload_path(d: Document):
-    return config.DATA_DIR / "uploads" / d.id
+    ext = {"pdf": ".pdf", "docx": ".docx", "txt": ".txt"}[d.kind]  # ai_engine picks the parser by extension
+    return config.DATA_DIR / "uploads" / (d.id + ext)
 
 
 def _remove_doc_files(d: Document):
-    ingest.delete_vectors(d.id)
+    ingest.delete_index(d.project_id, d.id)
     _upload_path(d).unlink(missing_ok=True)
 
 
@@ -189,7 +195,7 @@ async def upload(pid: str, file: UploadFile, tasks: BackgroundTasks, user: User 
     db.add(d); db.commit()
     _upload_path(d).parent.mkdir(parents=True, exist_ok=True)
     _upload_path(d).write_bytes(data)
-    tasks.add_task(ingest.process, d.id, data)
+    tasks.add_task(ingest.process, d.id, str(_upload_path(d)))
     return {**doc_out(d), "duplicate": False}
 
 
@@ -265,7 +271,7 @@ async def chat(body: ChatIn, user: User = Depends(current_user), db: DB = Depend
         for did in body.document_ids:
             own_doc(db, user, did)
     has_docs = db.query(Document).filter_by(project_id=p.id, status="ready").first() is not None
-    if body.mode == "document" and not has_docs:
+    if body.mode in ("document", "deep") and not has_docs:
         raise HTTPException(409, "This project has no processed documents yet. Upload a file first.")
     db.add(Message(project_id=p.id, role="user", mode=body.mode, content=body.message)); db.commit()
     allow_cloud = p.allow_cloud_for_documents
@@ -279,49 +285,96 @@ async def chat(body: ChatIn, user: User = Depends(current_user), db: DB = Depend
             return sse(n, event, data)
 
         try:
-            passages = await run_in_threadpool(_retrieve, user.id, p.id, body.message, body.document_ids) if has_docs else []
-        except Exception:
-            yield ev("job.failed", {"error": "Could not search your documents. Is Ollama running with bge-m3?"})
-            return
-        yield ev("retrieval.completed", {"passages": passages})
-        if body.mode == "document" and not passages:
-            text = "I couldn't find passages in your documents that answer this question."
-            yield ev("job.completed", _save(p.id, body.mode, text, [], {"provider": "", "model": "", "fallback": False}))
-            return
-        meta, parts = None, []
-        try:
-            async for item in llm.stream_chat(user.id, rag.build_messages(body.message, passages),
-                                              private=bool(passages), allow_cloud=allow_cloud):
-                if item["type"] == "model":
-                    meta = item
-                    yield ev("model.selected", item)
-                else:
-                    parts.append(item["text"])
-                    yield ev("report.delta", {"text": item["text"]})
+            if body.mode == "deep" and has_docs:
+                async for chunk in _deep(p.id, body, allow_cloud, ev):
+                    yield chunk
+            elif has_docs:
+                async for chunk in _grounded(p.id, body, allow_cloud, ev):
+                    yield chunk
+            else:
+                async for chunk in _general(user.id, p.id, body, ev):
+                    yield chunk
         except llm.ModelUnavailable as e:
             yield ev("job.failed", {"error": f"No model available: {e}"})
-            return
         except Exception:
-            yield ev("job.failed", {"error": "The model stopped while answering. Try again."})
-            return
-        answer = rag.strip_invalid("".join(parts), len(passages))
-        yield ev("job.completed", _save(p.id, body.mode, answer, rag.citations(answer, passages), meta))
+            yield ev("job.failed", {"error": "Something went wrong while answering. Check that Ollama is running, then try again."})
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
-def _retrieve(*args):
-    with dbm.SessionLocal() as s:  # own session: the request's session may already be closed while streaming
-        return rag.retrieve(s, *args)
+async def _grounded(pid, body, allow_cloud, ev):
+    """Quick/document mode over the project's documents: ai_engine retrieves, answers and checks citations."""
+    stream = ai_engine.answer_stream(pid, body.message, allow_cloud=allow_cloud, doc_ids=body.document_ids)
+    async for e in iterate_in_threadpool(stream):
+        if e["type"] == "evidence":
+            yield ev("retrieval.completed", {"passages": [rag.passage(x) for x in e["items"]]})
+        elif e["type"] == "model" and e.get("provider"):
+            yield ev("model.selected", {k: e.get(k) or "" for k in ("provider", "model", "fallback_reason")} | {"fallback": bool(e.get("fallback"))})
+        elif e["type"] == "done":
+            text, cites = rag.renumber(e["answer"], e["citations"])
+            if e["status"] == "insufficient_evidence":
+                text = "I couldn't find passages in your documents that answer this question."
+            yield ev("report.delta", {"text": text})
+            yield ev("job.completed", _save(pid, body.mode, text, cites, e.get("model"), e["status"]))
 
 
-def _save(pid, mode, answer, cites, meta) -> dict:
+async def _general(user_id, pid, body, ev):
+    """Quick mode with no documents: general knowledge, clearly labelled as unsourced."""
+    yield ev("retrieval.completed", {"passages": []})
+    meta, parts = None, []
+    messages = [{"role": "system", "content": rag.SYSTEM_NO_SOURCES}, {"role": "user", "content": body.message}]
+    async for item in llm.stream_chat(user_id, messages, private=False, allow_cloud=False):
+        if item["type"] == "model":
+            meta = item
+            yield ev("model.selected", item)
+        else:
+            parts.append(item["text"])
+            yield ev("report.delta", {"text": item["text"]})
+    yield ev("job.completed", _save(pid, body.mode, "".join(parts), [], meta, "general"))
+
+
+async def _deep(pid, body, allow_cloud, ev):
+    """Deep research: ai_engine plans, retrieves per sub-question, verifies claims. Its events stream as progress."""
+    q: queue.Queue = queue.Queue()
+
+    def run():
+        try:
+            q.put(("result", ai_engine.run_research(pid, body.message, on_event=lambda e: q.put(("event", e)),
+                                                    allow_cloud=allow_cloud, doc_ids=body.document_ids)))
+        except Exception as e:  # surfaced to the client below
+            q.put(("error", e))
+
+    threading.Thread(target=run, daemon=True).start()
+    while True:
+        kind, item = await asyncio.to_thread(q.get)
+        if kind == "event":
+            if item.get("type") != "done":
+                yield ev("research.progress", item)
+            continue
+        if kind == "error":
+            raise item
+        text, cites = rag.renumber(item["answer"] or "", item["citations"])
+        if item["status"] == "insufficient_evidence" and not text:
+            text = "I couldn't find enough evidence in your documents to answer this."
+        ids = {c["evidence_id"]: c["n"] for c in cites}
+        claims = [{"text": rag.renumber(c["text"], item["citations"])[0], "verdict": c["verdict"], "reason": c.get("reason", ""),
+                   "citations": [ids[i] for i in c.get("evidence_ids", []) if i in ids]} for c in item.get("claims", [])]
+        yield ev("report.delta", {"text": text})
+        yield ev("job.completed", _save(pid, body.mode, text, cites, item.get("model"), item["status"],
+                                        claims=claims, limitations=item.get("limitations", [])))
+        return
+
+
+def _save(pid, mode, answer, cites, meta, status, claims=None, limitations=None) -> dict:
+    meta = meta or {}
     with dbm.SessionLocal() as s:
         m = Message(project_id=pid, role="assistant", mode=mode, content=answer, citations=cites,
-                    model=meta["model"], provider=meta["provider"], fallback=meta["fallback"])
+                    model=meta.get("model") or "", provider=meta.get("provider") or "", fallback=bool(meta.get("fallback")))
         s.add(m); s.commit()
+        # status: answered | uncited (no valid citation: not grounded) | insufficient_evidence | general | completed | partial
         return {"message_id": m.id, "answer": answer, "citations": cites, "model": m.model, "provider": m.provider,
-                "fallback": m.fallback, "fallback_reason": meta.get("fallback_reason", ""), "sources_used": bool(cites)}
+                "fallback": m.fallback, "fallback_reason": meta.get("fallback_reason") or "", "status": status,
+                "claims": claims or [], "limitations": limitations or []}
 
 
 # ---------- usage ----------
@@ -329,12 +382,12 @@ def _save(pid, mode, answer, cites, meta) -> dict:
 def usage(user: User = Depends(current_user), db: DB = Depends(get_db)):
     today = datetime.combine(datetime.now(timezone.utc).date(), time.min, tzinfo=timezone.utc)
     rows = db.query(Usage.provider, Usage.kind, func.count(), func.sum(Usage.approx_tokens)) \
-        .filter(Usage.user_id == user.id, Usage.created_at >= today).group_by(Usage.provider, Usage.kind).all()
+        .filter(or_(Usage.user_id == user.id, Usage.user_id.is_(None)), Usage.created_at >= today).group_by(Usage.provider, Usage.kind).all()
     cloud_today = sum(c for prov, kind, c, _ in rows if prov == "cloud")
     return {"today": [{"provider": p, "kind": k, "requests": c, "approx_tokens": t or 0} for p, k, c, t in rows],
-            "gemini": {"configured": bool(config.GEMINI_API_KEY), "model": config.CLOUD_MODEL,
+            "gemini": {"configured": bool(gw.GEMINI_API_KEY), "model": gw.CLOUD_MODEL,
                        "requests_today": cloud_today, "daily_limit": config.GEMINI_DAILY_LIMIT},
-            "local": {"model": config.LOCAL_MODEL, "embed_model": config.EMBED_MODEL}}
+            "local": {"model": gw.LOCAL_MODEL, "embed_model": ai_engine.config.EMBED_MODEL}}
 
 
 @api.get("/health/live")

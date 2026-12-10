@@ -22,6 +22,9 @@ function Viewer() {
   const [q, setQ] = useState("");
   const [notes, setNotes] = useState("");
   const target = params.get("passage");
+  const start = params.get("start") !== null ? Number(params.get("start")) : null;
+  const end = Number(params.get("end"));
+  const citedPage = Number(params.get("page"));
 
   useEffect(() => {
     if (!doc) return;
@@ -31,7 +34,7 @@ function Viewer() {
     setNotes(localStorage.getItem(`notes:${docId}`) ?? "");
   }, [doc, params, docId]);
 
-  useEffect(() => { if (target) document.getElementById(target)?.scrollIntoView({ block: "center" }); }, [target, pageIdx]);
+  useEffect(() => { (target ? document.getElementById(target) : document.getElementById("cited-span"))?.scrollIntoView({ block: "center" }); }, [target, pageIdx]);
 
   if (isLoading) return <Skeleton className="h-96" />;
   if (!doc) return <StateView state="denied" action={<ButtonLink href={`/app/projects/${id}/sources`} variant="secondary">Back to sources</ButtonLink>} />;
@@ -74,7 +77,14 @@ function Viewer() {
           <p className="mb-6 text-xs uppercase tracking-wider text-[#6b6f76]">Extracted text · page {page.n} · split into the passages used as evidence</p>
           {page.passages.map((p) => (
             <div key={p.id} id={p.id} className={cx("mb-5 scroll-mt-24 rounded p-2", p.id === target && "bg-[#e0e7ff] ring-2 ring-[#4338ca]")}>
-              <p className="font-display text-[1.05em] leading-relaxed">{mark(p.text, q)}</p>
+              <p className="whitespace-pre-wrap font-display text-[1.05em] leading-relaxed">
+                {start !== null && page.n === citedPage && end > start ? <>
+                  {mark(p.text.slice(0, start), q)}
+                  <mark id="cited-span" className="rounded bg-[#e0e7ff] px-0.5 text-inherit ring-2 ring-[#4338ca]">{p.text.slice(start, end)}</mark>
+                  {mark(p.text.slice(end), q)}
+                </> : mark(p.text, q)}
+              </p>
+              {start !== null && page.n === citedPage && <p className="mt-1 text-xs text-[#3730a3]">Highlighted: the cited evidence passage</p>}
               {p.id === target && <p className="mt-1 text-xs text-[#3730a3]">Cited evidence passage</p>}
             </div>
           ))}

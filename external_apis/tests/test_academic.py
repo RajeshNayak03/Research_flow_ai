@@ -36,6 +36,10 @@ def fake_http(monkeypatch):
         raise httpx.ConnectError("blocked")
     monkeypatch.setattr(httpx, "get", get)
 
+    def web_blocked(q, limit):  # ddgs uses its own HTTP client, so fake it here too
+        raise httpx.ConnectError("blocked")
+    monkeypatch.setitem(academic.PROVIDERS, "web", web_blocked)
+
 
 def test_openalex_normalizes_doi_and_abstract():
     r = academic.openalex("rag")[0]
@@ -56,7 +60,7 @@ def test_arxiv_parses_atom():
 def test_search_merges_by_doi_and_reports_failures():
     out = academic.search("rag", providers=["openalex", "crossref", "semantic_scholar", "web"])
     assert out["counts"] == {"openalex": 1, "crossref": 1, "semantic_scholar": 1}
-    assert "web" in out["errors"]  # ddgs not installed or blocked: reported, not raised
+    assert "web" in out["errors"]  # a failing provider is reported, not raised
     merged = [r for r in out["results"] if r["doi"] == "10.1/abc"]
     assert len(merged) == 1 and merged[0]["source"] == "openalex" and merged[0]["citations"] == 9
     assert len(out["results"]) == 2

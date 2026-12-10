@@ -1,3 +1,4 @@
+import ai_engine
 from app import rag
 import llm_gateway.config as gw_config
 from conftest import events, make_pdf, signup
@@ -102,17 +103,91 @@ def test_all_models_down_reports_failure(client, fake):
     assert "No model available" in ev["job.failed"]["error"]
 
 
-def test_deep_research_streams_progress_and_verified_claims(client, fake):
+def wait_status(c, rid, *statuses, timeout=10):
+    import time
+    for _ in range(int(timeout / 0.05)):
+        r = c.get(f"/api/v1/research/{rid}").json()
+        if r["status"] in statuses:
+            return r
+        time.sleep(0.05)
+    raise AssertionError(f"run stuck at {r['status']}")
+
+
+def test_deep_research_waits_for_plan_approval_then_streams_verified_claims(client, fake):
     signup(client)
     pid = project(client)
     upload(client, pid)
-    ev = events(client.post("/api/v1/chat", json={"project_id": pid, "message": ASK, "mode": "deep"}).text)
-    names = [e for e, _ in ev]
-    assert "research.progress" in names and names[-1] == "job.completed"
-    done = ev[-1][1]
-    assert done["status"] == "completed" and done["claims"][0]["verdict"] == "supported"
-    assert done["claims"][0]["citations"] == [1] and done["citations"][0]["page"] == 2
+    run = client.post("/api/v1/research", json={"project_id": pid, "question": ASK}).json()
+    run = wait_status(client, run["id"], "awaiting_approval")
+    assert run["plan"] == ["sub question one"] and not any(c["purpose"] == "answer" for c in fake.model.calls)
+
+    r = client.post(f"/api/v1/research/{run['id']}/approve", json={"subquestions": [" edited sub question ", "added one"]})
+    assert r.status_code == 200 and r.json()["plan"] == ["edited sub question", "added one"]
+    done = wait_status(client, run["id"], "completed", "failed")
+    assert done["status"] == "completed", done["error"]
+    res = done["result"]
+    assert res["status"] == "completed" and res["claims"][0]["verdict"] == "supported"
+    assert res["claims"][0]["citations"] == [1] and res["citations"][0]["page"] == 2
     assert all(c["private"] for c in fake.model.calls if c["purpose"] in ("answer", "verify"))
+
+    ev = events(client.get(f"/api/v1/research/{run['id']}/events").text)  # replayed from the database
+    progress = [d for e, d in ev if e == "research.progress"]
+    assert [d["query"] for d in progress if d["type"] == "search"][:3] == [ASK, "edited sub question", "added one"]
+    assert ev[-1][0] == "run.status" and ev[-1][1]["status"] == "completed"
+    later = events(client.get(f"/api/v1/research/{run['id']}/events?after={len(progress)}").text)
+    assert [e for e, _ in later] == ["run.status"]
+    assert client.post(f"/api/v1/research/{run['id']}/approve", json={"subquestions": []}).status_code == 409
+
+
+def test_cancel_stops_research_and_plan_can_run_again(client, fake, monkeypatch):
+    import threading
+    signup(client)
+    pid = project(client)
+    upload(client, pid)
+    rid = client.post("/api/v1/research", json={"project_id": pid, "question": ASK}).json()["id"]
+    wait_status(client, rid, "awaiting_approval")
+
+    gate, started = threading.Event(), threading.Event()
+    real = ai_engine.run_research
+
+    def slow(*a, cancel=None, **kw):  # hold the job until the test has pressed Cancel
+        started.set(); gate.wait(5)
+        return real(*a, cancel=cancel, **kw)
+    monkeypatch.setattr(ai_engine, "run_research", slow)
+    client.post(f"/api/v1/research/{rid}/approve", json={"subquestions": ["x"]})
+    assert started.wait(5)
+    assert client.post(f"/api/v1/research/{rid}/cancel").json()["status"] == "cancelled"
+    n = len(fake.model.calls)
+    gate.set()
+    import time; time.sleep(0.3)
+    assert client.get(f"/api/v1/research/{rid}").json()["status"] == "cancelled"
+    assert not any(c["purpose"] == "answer" for c in fake.model.calls[n:])  # stopped before writing an answer
+
+    monkeypatch.setattr(ai_engine, "run_research", real)
+    client.post(f"/api/v1/research/{rid}/approve", json={"subquestions": ["x"]})
+    assert wait_status(client, rid, "completed", "failed")["status"] == "completed"
+    assert [r["id"] for r in client.get(f"/api/v1/projects/{pid}/research").json()["items"]] == [rid]
+
+
+def test_restart_sends_interrupted_run_back_to_plan_review(client, fake):
+    from app import db as dbm
+    from app.db import ResearchRun
+    from app.main import app, lifespan
+    import asyncio
+    signup(client)
+    pid = project(client)
+    upload(client, pid)
+    rid = client.post("/api/v1/research", json={"project_id": pid, "question": ASK}).json()["id"]
+    wait_status(client, rid, "awaiting_approval")
+    with dbm.SessionLocal() as s:
+        s.get(ResearchRun, rid).status = "running"; s.commit()
+
+    async def restart():
+        async with lifespan(app):
+            pass
+    asyncio.run(restart())
+    r = client.get(f"/api/v1/research/{rid}").json()
+    assert r["status"] == "awaiting_approval" and "restart" in r["error"] and r["plan"]
 
 
 def test_users_cannot_see_each_others_data(client):
@@ -146,3 +221,15 @@ def test_renumber_maps_evidence_ids_in_order_of_use():
     cites = [{"evidence_id": f"E{i}", "doc_id": "d", "title": "t", "page": i, "text": "x"} for i in (1, 2, 3)]
     text, out = rag.renumber("A [E3]. B [E1, E3]. C [E9].", cites)
     assert text == "A [1]. B [2][1]. C ." and [(c["n"], c["page"]) for c in out] == [(1, 3), (2, 1)]
+
+
+def test_users_cannot_see_or_cancel_each_others_runs(client):
+    signup(client, "a@x.com")
+    pid = project(client)
+    upload(client, pid)
+    rid = client.post("/api/v1/research", json={"project_id": pid, "question": ASK}).json()["id"]
+    client.post("/api/v1/auth/logout")
+    signup(client, "b@x.com")
+    for r in (client.get(f"/api/v1/research/{rid}"), client.post(f"/api/v1/research/{rid}/cancel"),
+              client.get(f"/api/v1/research/{rid}/events"), client.get(f"/api/v1/projects/{pid}/research")):
+        assert r.status_code == 404

@@ -3,14 +3,14 @@ import hashlib
 import json
 from contextlib import asynccontextmanager
 from datetime import datetime, time, timezone
-import queue
 import threading
-from typing import Literal
+import time as clock
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response, UploadFile
 from fastapi.concurrency import iterate_in_threadpool
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, StringConstraints
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session as DB
 
@@ -20,7 +20,7 @@ import llm_gateway.config as gw
 
 from . import db as dbm, ingest, llm, rag
 from .auth import check_password, current_user, end_session, hash_password, start_session
-from .db import Chunk, Document, Message, Project, Usage, User, get_db
+from .db import Chunk, Document, Message, Project, ResearchRun, Usage, User, get_db
 
 TERMINAL = {"ready", "failed"}
 
@@ -33,6 +33,11 @@ async def lifespan(_: FastAPI):
     with dbm.SessionLocal() as db:  # uploads interrupted by a restart can't resume; say so instead of hanging
         db.query(Document).filter(Document.status.notin_(TERMINAL)).update(
             {"status": "failed", "error": "Interrupted by a server restart. Upload again."})
+        # A run's plan is saved, so a run cut off mid-way goes back to plan review and can be run again.
+        db.query(ResearchRun).filter_by(status="running").update(
+            {"status": "awaiting_approval", "error": "Interrupted by a server restart. Review the plan and run it again."})
+        db.query(ResearchRun).filter_by(status="planning").update(
+            {"status": "failed", "error": "Interrupted by a server restart while planning. Start again."})
         db.commit()
     yield
 
@@ -67,7 +72,7 @@ class ProjectPatch(BaseModel):
 class ChatIn(BaseModel):
     project_id: str
     message: str = Field(min_length=1, max_length=4000)
-    mode: Literal["quick", "document", "deep"] = "quick"
+    mode: Literal["quick", "document"] = "quick"  # deep research runs through /research (plan approval)
     document_ids: list[str] | None = None
 
 
@@ -272,7 +277,7 @@ async def chat(body: ChatIn, user: User = Depends(current_user), db: DB = Depend
         for did in body.document_ids:
             own_doc(db, user, did)
     has_docs = db.query(Document).filter_by(project_id=p.id, status="ready").first() is not None
-    if body.mode in ("document", "deep") and not has_docs:
+    if body.mode == "document" and not has_docs:
         raise HTTPException(409, "This project has no processed documents yet. Upload a file first.")
     db.add(Message(project_id=p.id, role="user", mode=body.mode, content=body.message)); db.commit()
     allow_cloud = p.allow_cloud_for_documents
@@ -286,10 +291,7 @@ async def chat(body: ChatIn, user: User = Depends(current_user), db: DB = Depend
             return sse(n, event, data)
 
         try:
-            if body.mode == "deep" and has_docs:
-                async for chunk in _deep(p.id, body, allow_cloud, ev):
-                    yield chunk
-            elif has_docs:
+            if has_docs:
                 async for chunk in _grounded(p.id, body, allow_cloud, ev):
                     yield chunk
             else:
@@ -334,38 +336,6 @@ async def _general(user_id, pid, body, ev):
     yield ev("job.completed", _save(pid, body.mode, "".join(parts), [], meta, "general"))
 
 
-async def _deep(pid, body, allow_cloud, ev):
-    """Deep research: ai_engine plans, retrieves per sub-question, verifies claims. Its events stream as progress."""
-    q: queue.Queue = queue.Queue()
-
-    def run():
-        try:
-            q.put(("result", ai_engine.run_research(pid, body.message, on_event=lambda e: q.put(("event", e)),
-                                                    allow_cloud=allow_cloud, doc_ids=body.document_ids)))
-        except Exception as e:  # surfaced to the client below
-            q.put(("error", e))
-
-    threading.Thread(target=run, daemon=True).start()
-    while True:
-        kind, item = await asyncio.to_thread(q.get)
-        if kind == "event":
-            if item.get("type") != "done":
-                yield ev("research.progress", item)
-            continue
-        if kind == "error":
-            raise item
-        text, cites = rag.renumber(item["answer"] or "", item["citations"])
-        if item["status"] == "insufficient_evidence" and not text:
-            text = "I couldn't find enough evidence in your documents to answer this."
-        ids = {c["evidence_id"]: c["n"] for c in cites}
-        claims = [{"text": rag.renumber(c["text"], item["citations"])[0], "verdict": c["verdict"], "reason": c.get("reason", ""),
-                   "citations": [ids[i] for i in c.get("evidence_ids", []) if i in ids]} for c in item.get("claims", [])]
-        yield ev("report.delta", {"text": text})
-        yield ev("job.completed", _save(pid, body.mode, text, cites, item.get("model"), item["status"],
-                                        claims=claims, limitations=item.get("limitations", [])))
-        return
-
-
 def _save(pid, mode, answer, cites, meta, status, claims=None, limitations=None) -> dict:
     meta = meta or {}
     with dbm.SessionLocal() as s:
@@ -376,6 +346,199 @@ def _save(pid, mode, answer, cites, meta, status, claims=None, limitations=None)
         return {"message_id": m.id, "answer": answer, "citations": cites, "model": m.model, "provider": m.provider,
                 "fallback": m.fallback, "fallback_reason": meta.get("fallback_reason") or "", "status": status,
                 "claims": claims or [], "limitations": limitations or []}
+
+
+# ---------- deep research runs: plan approval, cancel, resume ----------
+ACTIVE_RUN = {"planning", "running"}  # a worker thread owns the run in these states
+_cancels: dict[str, threading.Event] = {}
+
+
+class ResearchIn(BaseModel):
+    project_id: str
+    question: str = Field(min_length=8, max_length=4000)
+    document_ids: list[str] | None = None
+
+
+class PlanIn(BaseModel):
+    # The main question is always searched too, so an empty list is a valid plan.
+    subquestions: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]] = Field(max_length=8)
+
+
+def run_out(r: ResearchRun):
+    return {k: getattr(r, k) for k in ("id", "project_id", "question", "document_ids", "status", "plan", "result",
+                                       "error", "created_at")} | {"event_count": len(r.events or [])}
+
+
+def own_run(db: DB, user: User, rid: str) -> ResearchRun:
+    r = db.get(ResearchRun, rid)
+    if not r or r.user_id != user.id:
+        raise HTTPException(404, "Research run not found")
+    return r
+
+
+def _update_run(rid: str, only_if: set[str] | None = None, **fields) -> bool:
+    """Write fields unless the run has left only_if meanwhile (a Cancel always wins over a finishing worker)."""
+    with dbm.SessionLocal() as s:
+        r = s.get(ResearchRun, rid)
+        if r is None or (only_if and r.status not in only_if):
+            return False
+        for k, v in fields.items():
+            setattr(r, k, v)
+        s.commit()
+        return True
+
+
+def _emit(rid: str, event: dict) -> None:
+    with dbm.SessionLocal() as s:
+        r = s.get(ResearchRun, rid)
+        if r is not None and r.status in ACTIVE_RUN:
+            r.events = [*(r.events or []), event]
+            s.commit()
+
+
+def _plan_job(rid: str, question: str) -> None:
+    plan = ai_engine.plan_research(question)  # [] when no model answered; the user can still write their own
+    _update_run(rid, {"planning"}, status="awaiting_approval", plan=plan,
+                error="" if plan else "The model could not suggest sub-questions. Add your own, or run with the main question only.")
+
+
+def _wait_for_documents(rid: str, pid: str, doc_ids: list[str] | None, cancel: threading.Event) -> None:
+    """Files uploaded with the question may still be processing when the plan is approved."""
+    told = False
+    for _ in range(600):
+        with dbm.SessionLocal() as s:
+            q = s.query(Document).filter_by(project_id=pid)
+            if doc_ids:
+                q = q.filter(Document.id.in_(doc_ids))
+            busy = q.filter(Document.status.notin_(TERMINAL)).count()
+            ready = q.filter_by(status="ready").count()
+        if not busy:
+            if not ready:
+                raise ValueError("None of the selected documents could be processed. Upload them again.")
+            return
+        if cancel.is_set():
+            raise ai_engine.Cancelled()
+        if not told:
+            _emit(rid, {"type": "status", "step": "wait", "message": f"Waiting for {busy} document(s) to finish processing"})
+            told = True
+        clock.sleep(1)
+    raise ValueError("Documents took longer than 10 minutes to process.")
+
+
+def _research_job(rid: str, cancel: threading.Event) -> None:
+    try:
+        with dbm.SessionLocal() as s:
+            r = s.get(ResearchRun, rid)
+            pid, question, doc_ids, plan = r.project_id, r.question, r.document_ids, r.plan or []
+            allow_cloud = s.get(Project, pid).allow_cloud_for_documents
+        _wait_for_documents(rid, pid, doc_ids, cancel)
+        item = ai_engine.run_research(pid, question, on_event=lambda e: e["type"] != "done" and _emit(rid, e),
+                                      allow_cloud=allow_cloud, doc_ids=doc_ids, subquestions=plan, cancel=cancel)
+        text, cites = rag.renumber(item["answer"] or "", item["citations"])
+        if item["status"] == "insufficient_evidence" and not text:
+            text = "I couldn't find enough evidence in your documents to answer this."
+        ids = {c["evidence_id"]: c["n"] for c in cites}
+        claims = [{"text": rag.renumber(c["text"], item["citations"])[0], "verdict": c["verdict"], "reason": c.get("reason", ""),
+                   "citations": [ids[i] for i in c.get("evidence_ids", []) if i in ids]} for c in item.get("claims", [])]
+        result = _save(pid, "deep", text, cites, item.get("model"), item["status"], claims=claims,
+                       limitations=item.get("limitations", []))
+        _update_run(rid, {"running"}, status="completed", result=result)
+    except ai_engine.Cancelled:
+        pass  # the cancel endpoint already set the status
+    except llm.ModelUnavailable as e:
+        _update_run(rid, {"running"}, status="failed", error=f"No model available: {e}")
+    except ValueError as e:
+        _update_run(rid, {"running"}, status="failed", error=str(e))
+    except Exception:
+        _update_run(rid, {"running"}, status="failed",
+                    error="Something went wrong during research. Check that Ollama is running, then try again.")
+    finally:
+        _cancels.pop(rid, None)
+
+
+@api.post("/research", status_code=201)
+def start_research(body: ResearchIn, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    p = own_project(db, user, body.project_id)
+    for did in body.document_ids or []:
+        own_doc(db, user, did)
+    if not db.query(Document).filter_by(project_id=p.id).filter(Document.status != "failed").first():
+        raise HTTPException(409, "This project has no documents yet. Upload a file first.")
+    r = ResearchRun(project_id=p.id, user_id=user.id, question=body.question.strip(), document_ids=body.document_ids or None)
+    db.add(r)
+    db.add(Message(project_id=p.id, role="user", mode="deep", content=r.question))
+    db.commit()
+    threading.Thread(target=_plan_job, args=(r.id, r.question), daemon=True).start()
+    return run_out(r)
+
+
+@api.get("/projects/{pid}/research")
+def list_runs(pid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    own_project(db, user, pid)
+    rs = db.query(ResearchRun).filter_by(project_id=pid).order_by(ResearchRun.created_at.desc()).limit(100).all()
+    return {"items": [run_out(r) for r in rs]}
+
+
+@api.get("/research/{rid}")
+def get_run(rid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    return run_out(own_run(db, user, rid))
+
+
+@api.post("/research/{rid}/approve")
+def approve_plan(rid: str, body: PlanIn, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """Run the (edited) plan. Also re-runs a cancelled, failed or interrupted run from its saved plan."""
+    r = own_run(db, user, rid)
+    if r.status in ACTIVE_RUN or r.status == "completed" or r.plan is None:
+        raise HTTPException(409, f"This run is {r.status.replace('_', ' ')}; its plan can't be approved now.")
+    r.plan, r.status, r.events, r.result, r.error = body.subquestions, "running", [], None, ""
+    db.commit()
+    _cancels[rid] = cancel = threading.Event()
+    threading.Thread(target=_research_job, args=(rid, cancel), daemon=True).start()
+    return run_out(r)
+
+
+@api.post("/research/{rid}/cancel")
+def cancel_run(rid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    r = own_run(db, user, rid)
+    if r.status in ACTIVE_RUN or r.status == "awaiting_approval":
+        r.status = "cancelled"
+        db.commit()
+        if ev := _cancels.get(rid):
+            ev.set()  # the worker stops before its next step
+    return run_out(r)
+
+
+@api.get("/research/{rid}/events")
+async def research_events(rid: str, req: Request, after: int = 0, user: User = Depends(current_user),
+                          db: DB = Depends(get_db)):
+    """Progress events from index `after` (or Last-Event-ID), then run.status whenever the status changes.
+    Events live in the database, so a reload or a second tab picks up where it left off."""
+    own_run(db, user, rid)
+    sent = max(after, int(req.headers.get("last-event-id") or 0))
+
+    async def gen():
+        nonlocal sent
+        last = None
+        for _ in range(7200):  # ~1 hour; EventSource reconnects with Last-Event-ID after that
+            with dbm.SessionLocal() as s:
+                r = s.get(ResearchRun, rid)
+            if r is None:
+                return
+            evs = r.events or []
+            if sent > len(evs):  # the run was re-approved and its event list restarted
+                sent = 0
+            for e in evs[sent:]:
+                sent += 1
+                yield sse(sent, "research.progress", e)
+            if r.status != last:
+                last = r.status
+                yield f"event: run.status\ndata: {json.dumps(run_out(r), default=str)}\n\n"
+                if r.status not in ACTIVE_RUN:
+                    return
+            else:
+                yield ": heartbeat\n\n"
+            await asyncio.sleep(0.5)
+
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
 # ---------- usage ----------

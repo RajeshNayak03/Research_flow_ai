@@ -21,9 +21,14 @@ Write up to 2 new search queries that could find evidence for them.
 Return JSON: {{"queries": ["..."]}}"""
 
 
+class Cancelled(Exception):
+    """Raised between steps once the caller sets the cancel event."""
+
+
 class State(TypedDict, total=False):
     project_id: str
     question: str
+    subquestions: list[str] | None  # approved plan; None = let the planner propose one
     doc_ids: list[str] | None
     allow_cloud: bool
     max_loops: int
@@ -41,22 +46,37 @@ def _json_list(text: str, key: str) -> list[str]:
         return []
 
 
-def build_graph(store, reranker, emit: Callable[[dict], None]):
+def propose_plan(question: str) -> list[str]:
+    """2 to 4 sub-questions. Only the question goes to the model, so the cloud model may be used."""
+    try:
+        text, _ = complete([{"role": "user", "content": _PLAN.format(q=question)}], purpose="plan", json_mode=True)
+        return _json_list(text, "subquestions")[:4]
+    except Exception:
+        return []
+
+
+def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None):
+    def check():
+        # shortcut: cancel lands between steps; a model call already running finishes first.
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+
     def plan(s: State):
-        emit({"type": "status", "step": "plan", "message": "Planning sub-questions"})
-        try:
-            text, _ = complete([{"role": "user", "content": _PLAN.format(q=s["question"])}],
-                               purpose="plan", json_mode=True)
-            subs = _json_list(text, "subquestions")[:4]
-        except Exception:
-            subs = []
+        check()
+        subs = s.get("subquestions")
+        if subs is None:
+            emit({"type": "status", "step": "plan", "message": "Planning sub-questions"})
+            subs = propose_plan(s["question"])
         emit({"type": "plan", "subquestions": subs})
         return {"queries": [s["question"], *subs], "loops": 0, "passages": {}}
 
     def retrieve(s: State):
+        check()
         emit({"type": "status", "step": "retrieve", "message": f"Searching {len(s['queries'])} queries"})
         found = dict(s["passages"])
         for q in s["queries"]:
+            check()
+            emit({"type": "search", "query": q})
             for p in relevant(hybrid_search(store, reranker, s["project_id"], [q], doc_ids=s.get("doc_ids"))):
                 if p["id"] not in found or p["score"] > found[p["id"]]["score"]:
                     found[p["id"]] = p
@@ -64,6 +84,7 @@ def build_graph(store, reranker, emit: Callable[[dict], None]):
         return {"passages": found}
 
     def synthesize(s: State):
+        check()
         emit({"type": "status", "step": "synthesize", "message": "Writing a cited answer"})
         # shortcut: reranker scores from different sub-queries are compared directly; good enough
         # to pick the top passages, revisit if evaluation shows sub-questions being starved.
@@ -71,6 +92,7 @@ def build_graph(store, reranker, emit: Callable[[dict], None]):
         return {"result": generate(s["question"], label(top), s.get("allow_cloud", False))}
 
     def verify(s: State):
+        check()
         emit({"type": "status", "step": "verify", "message": "Checking each claim against its citation"})
         r = s["result"]
         if r["status"] != "answered":
@@ -82,6 +104,7 @@ def build_graph(store, reranker, emit: Callable[[dict], None]):
         return {"claims": checked}
 
     def refine(s: State):
+        check()
         weak = [c["text"] for c in s["claims"] if c["verdict"] in ("unsupported", "unverified")]
         emit({"type": "status", "step": "refine", "message": f"Looking for evidence for {len(weak)} weak claims"})
         try:

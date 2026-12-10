@@ -15,8 +15,6 @@ export function LiveAnswer({ session }: { session: Session }) {
   const [stage, setStage] = useState("Starting");
   const [text, setText] = useState("");
   const [meta, setMeta] = useState<Meta | null>(null);
-  const [active, setActive] = useState<number | null>(null);
-  const [toast, show] = useToast();
   const ctrl = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -35,10 +33,9 @@ export function LiveAnswer({ session }: { session: Session }) {
         }
       }
       setStage("Searching your documents");
-      await chat({ project_id: session.projectId, message: session.question, mode: session.mode === "document" || session.mode === "deep" ? session.mode : "quick",
+      await chat({ project_id: session.projectId, message: session.question, mode: session.mode === "document" ? "document" : "quick",
         document_ids: session.attachments.length ? session.attachments : undefined }, (e) => {
         if (e.event === "retrieval.completed") setStage(e.data.passages.length ? `Found ${e.data.passages.length} relevant passages · writing the answer` : "No document passages used · writing the answer");
-        if (e.event === "research.progress") setStage(progressText(e.data));
         if (e.event === "model.selected") setMeta(e.data as Meta);
         if (e.event === "report.delta") setText((t) => t + e.data.text);
         if (e.event === "job.completed") update(session.id, { status: "completed", result: e.data });
@@ -60,11 +57,6 @@ export function LiveAnswer({ session }: { session: Session }) {
   }
 
   const r = session.result;
-  const body = r?.answer ?? text;
-  const m = r ?? meta;
-  const cites = r?.citations ?? [];
-  const byN = new Map(cites.map((c) => [c.n, c]));
-
   return (
     <div className="flex flex-col gap-4">
       {!r && (
@@ -73,6 +65,21 @@ export function LiveAnswer({ session }: { session: Session }) {
           <Button variant="secondary" onClick={() => { ctrl.current?.abort(); update(session.id, { status: "cancelled" }); }}><Square className="size-4" /> Cancel</Button>
         </Card>
       )}
+      <ResultView r={r} body={r?.answer ?? text} meta={r ?? meta} question={session.question} projectId={session.projectId} />
+    </div>
+  );
+}
+
+/** A finished (or streaming) answer: text with citation buttons, claim checks, limitations and sources. */
+export function ResultView({ r, body, meta, question, projectId }: { r?: ChatResult | null; body: string; meta: Meta | null; question: string; projectId: string }) {
+  const [active, setActive] = useState<number | null>(null);
+  const [toast, show] = useToast();
+  const m = meta;
+  const cites = r?.citations ?? [];
+  const byN = new Map(cites.map((c) => [c.n, c]));
+
+  return (
+    <>
       {(body || r) && (
         <Card>
           {m && <ModelBadge meta={m} />}
@@ -88,7 +95,7 @@ export function LiveAnswer({ session }: { session: Session }) {
           </div>
           {r && (
             <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-line pt-4">
-              <Button variant="secondary" onClick={() => navigator.clipboard.writeText(toMarkdown(session.question, r)).then(() => show("Answer copied with sources"))}><Copy className="size-4" /> Copy</Button>
+              <Button variant="secondary" onClick={() => navigator.clipboard.writeText(toMarkdown(question, r)).then(() => show("Answer copied with sources"))}><Copy className="size-4" /> Copy</Button>
               {r.status === "uncited" && <span className="text-sm text-warn">The model gave no valid citation, so this answer is not grounded in your documents.</span>}
               {r.status === "general" && <span className="text-sm text-muted">No documents in this project yet: general answer without sources.</span>}
               {r.status === "partial" && <span className="text-sm text-warn">Some claims could not be verified; see the claim checks below.</span>}
@@ -116,12 +123,12 @@ export function LiveAnswer({ session }: { session: Session }) {
         <Card className="p-0">
           <h2 className="border-b border-line px-4 py-3 font-semibold">Sources ({cites.length})</h2>
           <ol className="divide-y divide-line">
-            {cites.map((c) => <Source key={c.n} c={c} projectId={session.projectId} active={active === c.n} onFocus={() => setActive(c.n)} />)}
+            {cites.map((c) => <Source key={c.n} c={c} projectId={projectId} active={active === c.n} onFocus={() => setActive(c.n)} />)}
           </ol>
         </Card>
       )}
       <Toast message={toast} />
-    </div>
+    </>
   );
 }
 
@@ -129,13 +136,6 @@ const VERDICT: Record<Verdict, string> = {
   supported: "border-success/50 text-success", partial: "border-warn/50 text-warn", contradicted: "border-danger/50 text-danger",
   unsupported: "border-danger/50 text-danger", unverified: "text-muted",
 };
-
-function progressText(e: { type: string; step?: string; message?: string; subquestions?: string[]; count?: number; supported?: number; total?: number }) {
-  if (e.type === "plan" && e.subquestions) return `Planned ${e.subquestions.length} sub-questions`;
-  if (e.type === "evidence") return `Collected ${e.count} evidence passages`;
-  if (e.type === "verification") return `Verified ${e.supported} of ${e.total} claims`;
-  return e.message ?? e.step ?? "Working";
-}
 
 function ModelBadge({ meta }: { meta: Meta }) {
   const cloud = meta.provider === "cloud";

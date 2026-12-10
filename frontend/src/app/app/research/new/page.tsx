@@ -4,7 +4,8 @@ import { Suspense, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Link2, Paperclip, Plus, X } from "lucide-react";
 import { Badge, Button, Card, Field, PageHeader, cx, inputCls } from "@/components/ui";
-import { getDocuments, getProjects, uploadDocument } from "@/lib/api";
+import { getDocuments, getProjects, startResearch, uploadDocument } from "@/lib/api";
+import { runSession } from "@/components/ResearchRun";
 import { pickResult, type ModeId } from "@/lib/mock-data";
 import { MODES, modeById } from "@/lib/modes";
 import { STYLES } from "@/lib/citations";
@@ -73,6 +74,13 @@ function Composer() {
     for (const x of files.filter((f) => !f.error)) {
       try { uploaded.push((await uploadDocument(projectId, x.file)).doc.id); }
       catch (err) { setSubmitting(false); return setError(`${x.name}: ${(err as Error).message}`); }
+    }
+    if (mode === "deep") { // real agent: the server proposes the plan, saves the run, and waits for approval
+      try {
+        const run = await startResearch(projectId, question.trim(), [...selected, ...uploaded].length ? [...selected, ...uploaded] : undefined);
+        addSession(runSession(run));
+        return router.push(`/app/projects/${projectId}/research/${run.id}`);
+      } catch (err) { setSubmitting(false); return setError((err as Error).message); }
     }
     const id = `s-${Date.now().toString(36)}`;
     addSession({

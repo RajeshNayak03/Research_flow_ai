@@ -143,6 +143,36 @@ export function parseSse(block: string): ChatEvent | null {
   return event && data ? ({ event, data: JSON.parse(data) } as ChatEvent) : null;
 }
 
+// ---------- deep research runs (plan approval, cancel, resume; saved on the server) ----------
+export type RunStatus = "planning" | "awaiting_approval" | "running" | "completed" | "failed" | "cancelled";
+export interface ResearchRun {
+  id: string; project_id: string; question: string; document_ids: string[] | null; status: RunStatus;
+  plan: string[] | null; result: ChatResult | null; error: string; created_at: string; event_count: number;
+}
+/** One real agent step: status (step + message), plan, search (query), evidence (count), verification. */
+export interface ProgressEvent { type: string; step?: string; message?: string; subquestions?: string[]; query?: string; count?: number; supported?: number; total?: number }
+export const RUN_ACTIVE: RunStatus[] = ["planning", "running"];
+
+export const startResearch = (project_id: string, question: string, document_ids?: string[]) =>
+  req<ResearchRun>("/research", { method: "POST", body: JSON.stringify({ project_id, question, document_ids }) });
+export const getRun = (id: string) => req<ResearchRun>(`/research/${id}`);
+export const getRuns = async (projectId: string) => (await req<{ items: ResearchRun[] }>(`/projects/${projectId}/research`)).items;
+export const approvePlan = (id: string, subquestions: string[]) =>
+  req<ResearchRun>(`/research/${id}/approve`, { method: "POST", body: JSON.stringify({ subquestions }) });
+export const cancelRun = (id: string) => req<ResearchRun>(`/research/${id}/cancel`, { method: "POST" });
+
+/** Replays the run's saved events, then follows it live. EventSource resumes with Last-Event-ID if the line drops. */
+export function watchRun(id: string, onProgress: (e: ProgressEvent) => void, onStatus: (r: ResearchRun) => void) {
+  const es = new EventSource(`${BASE}/research/${id}/events`);
+  es.addEventListener("research.progress", (m) => onProgress(JSON.parse(m.data)));
+  es.addEventListener("run.status", (m) => {
+    const r: ResearchRun = JSON.parse(m.data);
+    onStatus(r);
+    if (!RUN_ACTIVE.includes(r.status)) es.close(); // otherwise EventSource reconnects forever
+  });
+  return () => es.close();
+}
+
 // ---------- usage ----------
 export interface UsageInfo {
   today: { provider: string; kind: string; requests: number; approx_tokens: number }[];

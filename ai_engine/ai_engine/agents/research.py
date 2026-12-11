@@ -6,7 +6,6 @@ from typing import Callable, TypedDict
 
 from langgraph.graph import END, StateGraph
 
-from .. import config
 from ..llm import complete
 from ..rag.answer import generate, relevant
 from ..rag.citations import claims as split_claims, label

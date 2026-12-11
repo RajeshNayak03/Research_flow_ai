@@ -6,6 +6,8 @@ requires-python = ">=3.11"
 dependencies = [
   "pymupdf>=1.24",
   "python-docx>=1.1",
+  "pytesseract>=0.3.10",  # OCR for scanned PDFs; needs the Tesseract program installed
+  "pillow>=10.0",
   "qdrant-client>=1.12",
   "rank-bm25>=0.2.2",
   "langgraph>=0.2",

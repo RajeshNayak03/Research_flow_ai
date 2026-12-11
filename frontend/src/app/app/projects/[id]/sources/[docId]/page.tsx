@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Lock, Minus, Plus, Search } from "lucide-react";
 import { Badge, Button, ButtonLink, Card, Skeleton, StateView, cx, inputCls } from "@/components/ui";
 import { DocStatus } from "@/components/DocStatus";
-import { getDocument } from "@/lib/api";
+import { LOW_OCR, getDocument } from "@/lib/api";
 
 function mark(text: string, q: string) {
   if (!q) return text;
@@ -73,6 +73,12 @@ function Viewer() {
         {doc.status === "restricted" && <p className="mb-3 flex items-center gap-2 rounded-lg bg-surface-2 p-3 text-sm"><Lock className="size-4" /> Full text not available. Only metadata was read; nothing from the full text is used as evidence.</p>}
         {doc.status === "failed" && <p className="mb-3 rounded-lg border border-danger/40 p-3 text-sm text-danger">This source failed to process. Fix the file and re-upload, or retry from the Sources list.</p>}
 
+        {doc.ocrByPage[page.n] != null && (
+          <p role="note" className={cx("mb-3 rounded-lg p-3 text-sm", doc.ocrByPage[page.n] < LOW_OCR ? "border border-warn/50 text-warn" : "bg-surface-2 text-ink-2")}>
+            This page is a scanned image, read with OCR at {Math.round(doc.ocrByPage[page.n])}% word confidence.
+            {doc.ocrByPage[page.n] < LOW_OCR ? " Some words may be misread: check quotes against the original file before relying on them." : " Minor misreadings are still possible."}
+          </p>
+        )}
         <article style={{ fontSize: `${zoom}%` }} className="min-h-[60vh] rounded-md border border-line bg-paper p-8 text-[#1f2328] shadow-sm sm:p-12">
           <p className="mb-6 text-xs uppercase tracking-wider text-[#6b6f76]">Extracted text · page {page.n} · split into the passages used as evidence</p>
           {page.passages.map((p) => (

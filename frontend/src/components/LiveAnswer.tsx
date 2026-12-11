@@ -1,8 +1,9 @@
 "use client";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Cloud, Copy, Cpu, Loader2, RotateCcw, Square } from "lucide-react";
-import { Badge, Button, Card, StateView, Toast, cx } from "@/components/ui";
+import { Badge, Button, Card, StateView, Toast, cx, inputCls } from "@/components/ui";
 import { chat, getDocuments, type ChatResult, type Citation, type FactVerdict, type Verdict } from "@/lib/api";
 import { useApp, type Session } from "@/lib/store";
 import { useToast } from "@/lib/use-toast";
@@ -15,6 +16,7 @@ export function LiveAnswer({ session }: { session: Session }) {
   const [stage, setStage] = useState("Starting");
   const [text, setText] = useState("");
   const [meta, setMeta] = useState<Meta | null>(null);
+  const [rewritten, setRewritten] = useState("");
   const ctrl = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -35,6 +37,7 @@ export function LiveAnswer({ session }: { session: Session }) {
       setStage("Searching your documents");
       await chat({ project_id: session.projectId, message: session.question, mode: session.mode === "document" ? "document" : "quick",
         document_ids: session.attachments.length ? session.attachments : undefined }, (e) => {
+        if (e.event === "query.rewritten") setRewritten(e.data.question);
         if (e.event === "retrieval.completed") setStage(e.data.passages.length ? `Found ${e.data.passages.length} relevant passages · writing the answer` : "No document passages used · writing the answer");
         if (e.event === "model.selected") setMeta(e.data as Meta);
         if (e.event === "report.delta") setText((t) => t + e.data.text);
@@ -65,7 +68,9 @@ export function LiveAnswer({ session }: { session: Session }) {
           <Button variant="secondary" onClick={() => { ctrl.current?.abort(); update(session.id, { status: "cancelled" }); }}><Square className="size-4" /> Cancel</Button>
         </Card>
       )}
+      {(r?.standalone || rewritten) && <p className="text-sm text-muted">Understood with the earlier conversation as: “{r?.standalone || rewritten}”</p>}
       <ResultView r={r} body={r?.answer ?? text} meta={r ?? meta} question={session.question} projectId={session.projectId} />
+      {r && <FollowUp session={session} />}
     </div>
   );
 }
@@ -211,4 +216,26 @@ function Source({ c, projectId, active, onFocus }: { c: Citation; projectId: str
 function toMarkdown(q: string, r: ChatResult) {
   const refs = r.citations.map((c) => `${c.n}. ${c.filename}, page ${c.page}`).join("\n");
   return `# ${q}\n\n${r.answer}\n\n${refs ? `## Sources\n\n${refs}\n` : ""}\n_Answered by ${r.model}_\n`;
+}
+
+/** Ask a follow-up in the same project: the server resolves "it" or "the second paper" from the recent turns. */
+function FollowUp({ session }: { session: Session }) {
+  const router = useRouter();
+  const addSession = useApp((s) => s.addSession);
+  const [q, setQ] = useState("");
+  const ask = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!q.trim()) return;
+    const id = `s-${Date.now().toString(36)}`;
+    addSession({ ...session, id, question: q.trim(), createdAt: new Date().toISOString(), status: "running", result: undefined, error: undefined });
+    router.push(`/app/projects/${session.projectId}/research/${id}`);
+  };
+  return (
+    <form onSubmit={ask} className="flex flex-col gap-2 sm:flex-row">
+      <label htmlFor="follow-up" className="sr-only">Ask a follow-up question</label>
+      <input id="follow-up" className={cx(inputCls, "flex-1")} value={q} onChange={(e) => setQ(e.target.value)}
+        placeholder="Ask a follow-up, e.g. “what about the second paper?”" />
+      <Button type="submit" disabled={!q.trim()}>Ask</Button>
+    </form>
+  );
 }

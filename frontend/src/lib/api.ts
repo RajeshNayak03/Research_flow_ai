@@ -118,10 +118,13 @@ export interface ChatResult {
   /** answered | uncited (no valid citation, so not grounded) | insufficient_evidence | general | completed | partial */
   status: string; claims: Claim[]; limitations: string[];
   contradictions?: Contradiction[];
+  /** Quick/document answers to a follow-up: the standalone question that was actually searched. */
+  standalone?: string | null;
   /** Fact-check runs only. */
   verdict?: FactVerdict; evidence?: FactEvidence[];
 }
 export type ChatEvent =
+  | { event: "query.rewritten"; data: { question: string } }
   | { event: "retrieval.completed"; data: { passages: Citation[] } }
   | { event: "model.selected"; data: { provider: string; model: string; fallback: boolean; fallback_reason: string } }
   | { event: "report.delta"; data: { text: string } }
@@ -242,3 +245,9 @@ export interface UsageInfo {
   local: { model: string; embed_model: string };
 }
 export const getUsage = () => req<UsageInfo>("/usage");
+
+// ---------- conversation memory (workflow §11): the turns used to understand follow-ups ----------
+export interface MemoryTurn { id: string; role: "user" | "assistant"; content: string; created_at: string }
+export const getMemory = (projectId: string) => req<{ items: MemoryTurn[]; limit: number }>(`/projects/${projectId}/memory`);
+export const forgetTurn = (projectId: string, messageId: string) => req<void>(`/projects/${projectId}/memory/${messageId}`, { method: "DELETE" });
+export const clearMemory = (projectId: string) => req<void>(`/projects/${projectId}/memory`, { method: "DELETE" });

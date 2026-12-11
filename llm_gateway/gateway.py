@@ -66,6 +66,7 @@ def _kwargs(t: Target, json_mode: bool, max_tokens: int | None) -> dict:
         kw |= {"api_base": config.OLLAMA_BASE, "num_ctx": config.LOCAL_NUM_CTX}
     if json_mode:
         kw["response_format"] = {"type": "json_object"}
+        max_tokens = max_tokens or config.JSON_MAX_TOKENS  # litellm sends it to Ollama as num_predict
     if max_tokens:
         kw["max_tokens"] = max_tokens
     return kw

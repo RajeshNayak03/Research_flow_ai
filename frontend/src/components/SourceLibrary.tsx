@@ -61,8 +61,8 @@ export function SourceLibrary({ projectId, initialQuery = "" }: { projectId?: st
         {projectId ? <label className="flex min-h-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-line bg-surface px-4 text-center text-sm text-muted hover:border-primary/50 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--accent)]"
           onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); addFiles(e.dataTransfer.files); }}>
           <FileUp className="size-5" /> Drop files here or choose files
-          <span className="text-xs">PDF, DOCX, TXT · up to 25 MB · text is indexed on your computer</span>
-          <input type="file" multiple accept=".pdf,.docx,.txt,.md" className="sr-only" onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
+          <span className="text-xs">PDF, DOCX, TXT, source code · up to 25 MB · text is indexed on your computer</span>
+          <input type="file" multiple accept=".pdf,.docx,.txt,.md,.py,.js,.jsx,.ts,.tsx,.java,.go,.rs,.c,.h,.cpp,.hpp,.cs,.rb,.php,.kt,.swift,.scala,.sql,.sh,.json,.yaml,.yml,.toml,.ipynb" className="sr-only" onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
         </label> : <Card className="p-4 text-sm text-muted">Open a project to upload files into it.</Card>}
         <Card className="flex flex-col justify-center gap-2 p-4">
           <p className="flex items-center gap-2 text-sm font-medium"><Link2 className="size-4" /> Import from URL</p>

@@ -4,7 +4,7 @@
  * DOIs use the reserved-looking prefix 10.0000 so they can never be mistaken for real papers.
  */
 
-export type ModeId = "quick" | "deep" | "academic" | "document" | "comparative" | "data" | "factcheck" | "technical";
+export type ModeId = "auto" | "quick" | "deep" | "academic" | "document" | "comparative" | "data" | "factcheck" | "technical";
 
 // Source states from UI_UX_REQUIREMENTS §14.
 export type DocStatus = "uploaded" | "validating" | "parsing" | "indexing" | "ready" | "failed" | "restricted";

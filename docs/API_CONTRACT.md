@@ -65,7 +65,8 @@ Runs are saved in the `research_runs` table, so they survive a reload, another b
 
 | Method | Path | Result |
 |---|---|---|
-| POST | /research | `{project_id, question (8-4000 chars), document_ids?}` → 201 run in `planning`; the agent proposes sub-questions in the background. 409 if the project has no documents |
+| POST | /route | `{project_id, question}` → `{mode: quick\|document\|deep\|academic\|comparative\|technical\|fact_check\|data, reason, objective, entities, timeframe, assumptions, by: model\|rules}`. Only the question is sent to the light model; keyword rules decide if it can't. `document` is never returned for a project without ready documents. The client shows it and the user may override it |
+| POST | /research | `{project_id, question (8-4000 chars), document_ids?, mode?: deep\|academic\|comparative\|technical\|fact_check, providers?, filters?, routing?}` (`routing` = the `/route` answer the user accepted or overrode, saved in `options.routing`) → 201 run in `planning`; the agent proposes sub-questions in the background. 409 if the project has no documents |
 | GET | /projects/{pid}/research | `{items: [run]}`, newest first |
 | GET | /research/{rid} | run |
 | POST | /research/{rid}/approve | `{subquestions: [string ≤300 chars], ≤8 items, may be empty}` → run in `running`. Allowed from `awaiting_approval`, `cancelled` and `failed` (runs the saved plan again); 409 otherwise |
@@ -109,6 +110,10 @@ reranking are always local. Every model attempt is written to the Usage table th
 - **Contradictions.** A completed deep or academic run's `result.contradictions` is `[{topic, sides: [{citation: n, position}]}]`:
   sources that disagree, each side pointing at a numbered citation from at least two different documents. Passages cited only by a
   contradiction are numbered after the answer's own citations. Extra progress event: `{type:"contradictions", count}`.
+- **Comparative and technical.** Same flow as deep research with their own planner and answer rules. A comparative result adds
+  `comparison: {items, dimensions, cells: [{item, dimension, text, verdict, citations: [n]}]}`; every cell cites passages and
+  passed claim verification (others are dropped and counted under limitations). Technical runs can use uploaded source code
+  (`kind: "code"`, chunked at top-level definitions).
 - **Fact check.** `POST /research` with `mode: "fact_check"` treats `question` as the claim. No plan step: the run starts in
   `running` (`plan: []`), can use `providers` and `filters` like deep mode, and can be cancelled and re-run with `/approve`. Its
   `result` adds `verdict: supported|contradicted|mixed|insufficient` and `evidence: [{citation: n, relation: supports|contradicts,

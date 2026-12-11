@@ -1,17 +1,21 @@
 "use client";
 import { useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
 import { Suspense, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Link2, Paperclip, Plus, X } from "lucide-react";
 import { Badge, Button, Card, Field, PageHeader, cx, inputCls } from "@/components/ui";
-import { ACADEMIC_PROVIDERS, getDocuments, parseDomains, getProjects, startResearch, uploadDocument, type Provider, type SourceFilters } from "@/lib/api";
+import { ACADEMIC_PROVIDERS, getDocuments, parseDomains, getProjects, routeQuestion, startResearch, uploadDocument, type Provider, type RouteResult, type RunMode, type SourceFilters } from "@/lib/api";
 import { runSession } from "@/components/ResearchRun";
 import { pickResult, type ModeId } from "@/lib/mock-data";
 import { MODES, modeById } from "@/lib/modes";
 import { STYLES } from "@/lib/citations";
 import { useApp, type ResearchFilters } from "@/lib/store";
 
-const ACCEPT = ".pdf,.docx,.txt,.md";
+// Source code files are accepted for technical research (same list as ai_engine CODE_EXT).
+const ACCEPT = ".pdf,.docx,.txt,.md,.py,.js,.jsx,.ts,.tsx,.java,.go,.rs,.c,.h,.cpp,.hpp,.cs,.rb,.php,.kt,.swift,.scala,.sql,.sh,.json,.yaml,.yml,.toml,.ipynb";
+const ROUTED: Record<RouteResult["mode"], ModeId> = { quick: "quick", document: "document", deep: "deep", academic: "academic",
+  comparative: "comparative", technical: "technical", fact_check: "factcheck", data: "data" };
 const MAX_MB = 25; // same limit the backend enforces
 const QUICK_PLAN = ["Understand the question", "Retrieve evidence from selected sources", "Draft answer with citations", "Validate every citation"];
 
@@ -28,7 +32,8 @@ function Composer() {
   const docs = useQuery({ queryKey: ["documents"], queryFn: () => getDocuments() });
 
   const [question, setQuestion] = useState(params.get("q") ?? "");
-  const [mode, setMode] = useState<ModeId>((params.get("mode") as ModeId) ?? "quick");
+  const [mode, setMode] = useState<ModeId>((params.get("mode") as ModeId) ?? "auto");
+  const [routed, setRouted] = useState<RouteResult | null>(null); // the automatic choice, shown before anything runs
   const [chosen, setProjectId] = useState(params.get("project") ?? "");
   const projectId = chosen || projects.data?.[0]?.id || "";
   const [selected, setSelected] = useState<string[]>([]);
@@ -44,7 +49,7 @@ function Composer() {
   const [web, setWeb] = useState(false);
   const [peerReviewed, setPeerReviewed] = useState(false);
   const [preprints, setPreprints] = useState(true);
-  const agentMode = mode === "deep" || mode === "academic" || mode === "factcheck";
+  const agentMode = ["deep", "academic", "comparative", "technical", "factcheck"].includes(mode);
 
   const f = (k: keyof ResearchFilters) => ({ value: filters[k], onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setFilters({ ...filters, [k]: e.target.value }) });
 
@@ -76,6 +81,14 @@ function Composer() {
     const domains = parseDomains(filters.preferred), excluded = parseDomains(filters.excluded);
     if (agentMode && (!domains || !excluded)) { setShowFilters(true); return setError("Domains must look like nature.com or arxiv.org, separated by commas."); }
     setSubmitting(true);
+    if (mode === "auto") { // route first, show the choice and its reason; the next click runs it (or the user picks another)
+      try {
+        const r = await routeQuestion(projectId, question.trim());
+        setRouted(r); setMode(ROUTED[r.mode]);
+      } catch (err) { setError((err as Error).message); }
+      return setSubmitting(false);
+    }
+    if (mode === "data") { setSubmitting(false); return router.push("/app/data"); }
     const m = modeById(mode);
     // Upload new files into the project first; the run page waits for them to finish processing.
     const uploaded: string[] = [];
@@ -90,7 +103,7 @@ function Composer() {
         peer_reviewed_only: peerReviewed, domains: domains ?? [], exclude_domains: excluded ?? [] };
       try {
         const run = await startResearch(projectId, question.trim(), [...selected, ...uploaded].length ? [...selected, ...uploaded] : undefined,
-          { mode: mode === "factcheck" ? "fact_check" : mode as "deep" | "academic", providers, filters: sourceFilters });
+          { mode: mode === "factcheck" ? "fact_check" : mode as RunMode, providers, filters: sourceFilters, routing: routed });
         addSession(runSession(run));
         return router.push(`/app/projects/${projectId}/research/${run.id}`);
       } catch (err) { setSubmitting(false); return setError((err as Error).message); }
@@ -191,7 +204,7 @@ function Composer() {
               <p className="mb-2 text-sm font-medium">Upload files</p>
               <label className="flex min-h-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-line px-3 text-center text-sm text-muted hover:border-primary/50 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent">
                 <Paperclip className="size-5" /> Choose files or drop them here
-                <span className="text-xs">PDF, DOCX, TXT · up to {MAX_MB} MB · added to the project</span>
+                <span className="text-xs">PDF, DOCX, TXT, source code · up to {MAX_MB} MB · added to the project</span>
                 <input type="file" multiple accept={ACCEPT} className="sr-only" onChange={(e) => addFiles(e.target.files)} />
               </label>
               <ul className="mt-2 flex flex-col gap-1 text-sm">
@@ -260,9 +273,18 @@ function Composer() {
           )}
         </Card>
 
+        {routed && (
+          <Card role="status" className="border-primary/40">
+            <p className="font-medium">Suggested mode: {modeById(ROUTED[routed.mode]).label}{mode !== ROUTED[routed.mode] && <span className="font-normal text-muted"> (you changed it to {modeById(mode).label})</span>}</p>
+            {routed.reason && <p className="mt-1 text-sm text-ink-2">{routed.reason}</p>}
+            {routed.assumptions.length > 0 && <ul className="mt-2 list-disc pl-5 text-sm text-muted">{routed.assumptions.map((a) => <li key={a}>Assumed: {a}</li>)}</ul>}
+            <p className="mt-2 text-xs text-muted">{routed.by === "model" ? "Picked by the light model from your question only." : "Picked by keyword rules because no model answered."} Change the mode above if it's wrong, then start.</p>
+            {routed.mode === "data" && <p className="mt-2 text-sm">Data analysis runs on its own screen: <Link href="/app/data" className="text-primary underline">open Data analysis</Link>.</p>}
+          </Card>
+        )}
         <div className="flex flex-wrap items-center justify-end gap-3">
-          <p className="max-w-md text-sm text-muted">{modeById(mode).needsPlan ? "You will review the plan before anything runs." : "Runs immediately with a bounded search."} Answers built from your documents use the local model unless the project allows cloud AI.</p>
-          <Button type="submit" disabled={submitting} className="min-h-11 px-6">{modeById(mode).needsPlan ? "Create plan" : "Start research"}</Button>
+          <p className="max-w-md text-sm text-muted">{mode === "auto" ? "First the mode is picked and shown to you; nothing runs until you confirm." : modeById(mode).needsPlan ? "You will review the plan before anything runs." : "Runs immediately with a bounded search."} Answers built from your documents use the local model unless the project allows cloud AI.</p>
+          <Button type="submit" disabled={submitting} className="min-h-11 px-6">{mode === "auto" ? "Pick mode" : modeById(mode).needsPlan ? "Create plan" : "Start research"}</Button>
         </div>
       </form>
     </div>

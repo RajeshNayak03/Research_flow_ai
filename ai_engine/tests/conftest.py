@@ -42,11 +42,14 @@ class ScriptedLLM:
         self.contradictions = []  # what the contradiction finder returns
         self.relation = "supports"  # fact-check label for every passage
         self.extraction = {}  # paper extraction reply
+        self.route = None  # routing reply: {"mode": ..., "reason": ...}; None = no usable answer
 
     def __call__(self, messages, *, purpose, json_mode=False, private=False, allow_cloud=False):
         self.calls.append({"purpose": purpose, "private": private, "allow_cloud": allow_cloud})
         meta = {"provider": "fake", "model": "fake-1", "fallback": False, "fallback_reason": None}
         prompt = messages[-1]["content"]
+        if purpose == "plan" and '"mode"' in prompt:
+            return json.dumps(self.route) if self.route else "not json", meta
         if purpose == "plan":
             return json.dumps({"subquestions": ["sub question one"]}), meta
         if purpose == "rewrite":
@@ -63,6 +66,11 @@ class ScriptedLLM:
             n = len(re.findall(r"^Claim \d+:", prompt, re.M))
             return json.dumps({"verdicts": [{"claim": i, "verdict": self.verdict, "reason": "x"}
                                             for i in range(1, n + 1)]}), meta
+        if '"cells"' in prompt:  # comparison table: one cell per item citing the first passage
+            first = re.search(r"^\[(E\d+)\]", prompt, re.M).group(1)
+            return json.dumps({"items": ["A", "B"], "dimensions": ["speed"], "cells": [
+                {"item": "A", "dimension": "speed", "text": f"A is fast [{first}]."},
+                {"item": "B", "dimension": "speed", "text": "B is slow [E99]."}]}), meta  # E99: invented, must go
         if self.answer_text is not None:
             return self.answer_text, meta
         first = re.search(r"\[(E\d+)\]", prompt)

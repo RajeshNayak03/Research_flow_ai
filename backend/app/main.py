@@ -179,7 +179,8 @@ def delete_project(pid: str, user: User = Depends(current_user), db: DB = Depend
 
 # ---------- documents ----------
 def _upload_path(d: Document):
-    ext = {"pdf": ".pdf", "docx": ".docx", "txt": ".txt"}[d.kind]  # ai_engine picks the parser by extension
+    # ai_engine picks the parser (and code-aware chunking) by extension
+    ext = {"pdf": ".pdf", "docx": ".docx", "txt": ".txt"}.get(d.kind) or "." + d.filename.rsplit(".", 1)[-1].lower()
     return config.DATA_DIR / "uploads" / (d.id + ext)
 
 
@@ -198,7 +199,7 @@ async def upload(pid: str, file: UploadFile, tasks: BackgroundTasks, user: User 
         raise HTTPException(413, "File is larger than 25 MB")
     kind = ingest.detect_kind(file.filename or "", data[:8])
     if not kind:
-        raise HTTPException(415, "Only PDF, DOCX and TXT files are supported")
+        raise HTTPException(415, "Only PDF, DOCX, TXT/MD and source code files are supported")
     sha = hashlib.sha256(data).hexdigest()
     if dup := db.query(Document).filter_by(project_id=p.id, sha256=sha).filter(Document.status != "failed").first():
         return {**doc_out(dup), "duplicate": True}
@@ -378,9 +379,29 @@ class ResearchIn(BaseModel):
     document_ids: list[str] | None = None
     # academic: papers only, by default from all four academic APIs. deep: uploads plus any providers chosen.
     # fact_check: `question` is the claim; no plan step, it runs at once (MS §5.10).
-    mode: Literal["deep", "academic", "fact_check"] = "deep"
+    # comparative and technical: deep research with their own planner and answer rules, plus a comparison table.
+    mode: Literal["deep", "academic", "comparative", "technical", "fact_check"] = "deep"
     providers: list[Provider] | None = None
     filters: SourceFilters = SourceFilters()
+    routing: "RouteOut | None" = None  # the automatic routing decision the user accepted or overrode, kept with the run
+
+
+class RouteIn(BaseModel):
+    project_id: str
+    question: str = Field(min_length=1, max_length=4000)
+
+
+class RouteOut(BaseModel):
+    mode: Literal["quick", "document", "deep", "academic", "comparative", "technical", "fact_check", "data"]
+    reason: str = Field(default="", max_length=300)
+    objective: str = Field(default="", max_length=500)
+    entities: list[Annotated[str, StringConstraints(max_length=200)]] = Field(default=[], max_length=6)
+    timeframe: str = Field(default="", max_length=100)
+    assumptions: list[Annotated[str, StringConstraints(max_length=300)]] = Field(default=[], max_length=8)
+    by: Literal["model", "rules"] = "rules"
+
+
+ResearchIn.model_rebuild()  # RouteOut is defined after ResearchIn
 
 
 class PlanIn(BaseModel):
@@ -420,8 +441,8 @@ def _emit(rid: str, event: dict) -> None:
             s.commit()
 
 
-def _plan_job(rid: str, question: str) -> None:
-    plan = ai_engine.plan_research(question)  # [] when no model answered; the user can still write their own
+def _plan_job(rid: str, question: str, mode: str = "deep") -> None:
+    plan = ai_engine.plan_research(question, mode)  # [] when no model answered; the user can still write their own
     _update_run(rid, {"planning"}, status="awaiting_approval", plan=plan,
                 error="" if plan else "The model could not suggest sub-questions. Add your own, or run with the main question only.")
 
@@ -467,7 +488,7 @@ def _research_job(rid: str, cancel: threading.Event) -> None:
         else:
             result = _research_result(pid, ai_engine.run_research(pid, question, on_event=emit, allow_cloud=allow_cloud,
                                                                   doc_ids=doc_ids, subquestions=plan, cancel=cancel,
-                                                                  discover=find))
+                                                                  discover=find, mode=opts.get("mode") or "deep"))
         _update_run(rid, {"running"}, status="completed", result=result)
     except ai_engine.Cancelled:
         pass  # the cancel endpoint already set the status
@@ -493,8 +514,13 @@ def _research_result(pid: str, item: dict) -> dict:
                "citations": [ids[i] for i in c.get("evidence_ids", []) if i in ids]} for c in item.get("claims", [])]
     contradictions = [{"topic": c["topic"], "sides": [{"citation": ids[s["evidence_id"]], "position": s["position"]}
                                                       for s in c["sides"] if s["evidence_id"] in ids]} for c in contra]
+    table = item.get("comparison")
+    comparison = table and {"items": table["items"], "dimensions": table["dimensions"],
+                            "cells": [{"item": c["item"], "dimension": c["dimension"], "verdict": c["verdict"],
+                                       "text": rag.number_claim(c["text"], ids),
+                                       "citations": [ids[i] for i in c["evidence_ids"] if i in ids]} for c in table["cells"]]}
     return _save(pid, "deep", text, cites, item.get("model"), item["status"], claims=claims,
-                 limitations=item.get("limitations", []), contradictions=contradictions)
+                 limitations=item.get("limitations", []), contradictions=contradictions, comparison=comparison)
 
 
 FACT_TEXT = {"supported": "The searched sources support this claim.",
@@ -526,7 +552,8 @@ def start_research(body: ResearchIn, user: User = Depends(current_user), db: DB 
         raise HTTPException(409, "This project has no documents yet. Upload a file or choose paper or web sources.")
     r = ResearchRun(project_id=p.id, user_id=user.id, question=body.question.strip(), document_ids=body.document_ids or None,
                     options={"mode": body.mode, "providers": list(dict.fromkeys(providers)),
-                             "filters": body.filters.model_dump()})
+                             "filters": body.filters.model_dump(),
+                             "routing": body.routing.model_dump() if body.routing else None})
     if body.mode == "fact_check":  # nothing to plan: run straight away
         r.plan, r.status = [], "running"
     db.add(r)
@@ -536,8 +563,17 @@ def start_research(body: ResearchIn, user: User = Depends(current_user), db: DB 
         _cancels[r.id] = cancel = threading.Event()
         threading.Thread(target=_research_job, args=(r.id, cancel), daemon=True).start()
     else:
-        threading.Thread(target=_plan_job, args=(r.id, r.question), daemon=True).start()
+        threading.Thread(target=_plan_job, args=(r.id, r.question, body.mode), daemon=True).start()
     return run_out(r)
+
+
+@api.post("/route")
+def route(body: RouteIn, user: User = Depends(current_user), db: DB = Depends(get_db)) -> RouteOut:
+    """Automatic mode choice (workflow §4): the light model reads only the question; rules decide if it can't.
+    The client shows the choice, its reason and assumptions, and lets the user change it before running."""
+    p = own_project(db, user, body.project_id)
+    has_docs = db.query(Document).filter_by(project_id=p.id, status="ready").first() is not None
+    return RouteOut(**ai_engine.route_question(body.question.strip(), has_docs))
 
 
 @api.get("/projects/{pid}/research")

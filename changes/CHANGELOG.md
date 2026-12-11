@@ -2,6 +2,17 @@
 
 Newest first. Every change to the project folder or repository is listed here.
 
+## 2026-12-11
+
+### CR-0017 — Evidence checks and report export
+
+Contradiction detection in deep research, fact-check mode (supported / contradicted / mixed / insufficient with evidence), a real paper comparison table on the Literature review screen, and report export from completed runs to PDF, Word, Markdown, HTML, BibTeX and RIS with APA or IEEE references. Record: `2026-12-11_17_evidence-and-reports.md`. Decisions D-46 to D-49.
+
+| Action | From | To |
+|---|---|---|
+| Added | — | `ai_engine/ai_engine/agents/evidence.py`, `backend/app/export.py`, `changes/2026-12-11_17_evidence-and-reports.md` |
+| Updated | agent graph, `/research` API, `Document`, report, reports, literature, run and answer screens | see the record |
+
 ## 2026-12-10
 
 ### CR-0016 — Source discovery: papers and web in deep research, Academic mode

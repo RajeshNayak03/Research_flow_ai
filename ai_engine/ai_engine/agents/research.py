@@ -1,4 +1,5 @@
-"""LangGraph research workflow: plan -> discover -> retrieve -> synthesize -> verify -> (bounded loop) -> report."""
+"""LangGraph research workflow: plan -> discover -> retrieve -> synthesize -> verify -> (bounded loop) ->
+contradictions -> report."""
 import json
 import re
 from typing import Callable, TypedDict
@@ -11,6 +12,7 @@ from ..rag.answer import generate, relevant
 from ..rag.citations import claims as split_claims, label
 from ..rag.rewrite import rewrite_query
 from ..retrieval.hybrid import hybrid_search
+from .evidence import find_contradictions
 from .verify import verify_claims
 
 MAX_EVIDENCE = 12  # passages that go into the synthesis prompt; keeps local Qwen's context small
@@ -44,6 +46,8 @@ class State(TypedDict, total=False):
     passages: dict  # chunk id -> passage, accumulated across loops
     result: dict
     claims: list[dict]
+    evidence: list[dict]  # labelled passages the current answer was written from
+    contradictions: list[dict]
     kept: bool  # synthesize kept the previous answer, so its claims stand
 
 
@@ -117,13 +121,14 @@ def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None,
         # shortcut: reranker scores from different sub-queries are compared directly; good enough
         # to pick the top passages, revisit if evaluation shows sub-questions being starved.
         top = sorted(s["passages"].values(), key=lambda p: p["score"], reverse=True)[:MAX_EVIDENCE]
-        new = generate(s["question"], label(top), s.get("allow_cloud", False))
+        evidence = label(top)
+        new = generate(s["question"], evidence, s.get("allow_cloud", False))
         emit({"type": "status", "step": "synthesize", "message": _DRAFT[new["status"]]})
         if new["status"] != "answered" and s.get("result", {}).get("status") == "answered":
             # A later loop must not throw away an earlier cited answer and its checked claims.
             emit({"type": "status", "step": "synthesize", "message": "Kept the earlier cited answer"})
             return {"kept": True}
-        return {"result": new, "kept": False}
+        return {"result": new, "evidence": evidence, "kept": False}
 
     def verify(s: State):
         check()
@@ -156,23 +161,34 @@ def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None,
             queries = []
         return {"queries": queries or weak[:2], "loops": s["loops"] + 1}
 
+    def contradictions(s: State):
+        """Sources that disagree, over the passages the final answer was written from (workflow §10)."""
+        check()
+        if s["result"]["status"] != "answered":
+            return {"contradictions": []}
+        emit({"type": "status", "step": "contradictions", "message": "Looking for sources that disagree"})
+        found = find_contradictions(s["question"], s.get("evidence", []), s.get("allow_cloud", False))
+        emit({"type": "contradictions", "count": len(found)})
+        return {"contradictions": found}
+
     def route(s: State):
         weak = any(c["verdict"] in ("unsupported", "unverified") for c in s.get("claims", []))
         no_answer = s["result"]["status"] != "answered"
         if (weak or no_answer) and s["loops"] < s.get("max_loops", 2):
             return "refine"
-        return END
+        return "contradictions"
 
     g = StateGraph(State)
     for name, fn in [("plan", plan), ("discover", find_sources), ("retrieve", retrieve), ("synthesize", synthesize),
-                     ("verify", verify), ("refine", refine)]:
+                     ("verify", verify), ("refine", refine), ("contradictions", contradictions)]:
         g.add_node(name, fn)
     g.set_entry_point("plan")
     g.add_edge("plan", "discover")
     g.add_edge("discover", "retrieve")
     g.add_edge("retrieve", "synthesize")
     g.add_edge("synthesize", "verify")
-    g.add_conditional_edges("verify", route, {"refine": "refine", END: END})
+    g.add_conditional_edges("verify", route, {"refine": "refine", "contradictions": "contradictions"})
+    g.add_edge("contradictions", END)
     g.add_edge("refine", "discover")
     return g.compile()
 
@@ -188,13 +204,20 @@ def report(state: State) -> dict:
         status = "insufficient_evidence"
     else:
         status = "completed" if not dropped and not unverified else "partial"
+    contra = state.get("contradictions", [])
     used = {i for c in kept for i in c["evidence_ids"]}
+    # Passages behind a contradiction are cited too, even if the answer text doesn't use them.
+    contra_ids = {s["evidence_id"] for c in contra for s in c["sides"]}
+    extra = contra_ids - {c["evidence_id"] for c in r["citations"]}
+    keep = ("evidence_id", "doc_id", "title", "page", "text", "char_start", "char_end", "score")
     return {
         "question": state["question"],
         "status": status,
         "answer": " ".join(c["text"] for c in kept),
         "claims": checked,
-        "citations": [c for c in r["citations"] if c["evidence_id"] in used],
+        "citations": [c for c in r["citations"] if c["evidence_id"] in used | contra_ids]
+        + [{k: e.get(k) for k in keep} for e in state.get("evidence", []) if e["evidence_id"] in extra],
+        "contradictions": contra,
         "limitations": [f"Removed, could not be verified ({c['reason']}): {c['text']}" for c in dropped]
         + [f"Not independently verified: {c['text']}" for c in unverified]
         + (["The model's answer cited none of the passages, so it was not used."] if r["status"] == "uncited"

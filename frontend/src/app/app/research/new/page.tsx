@@ -44,7 +44,7 @@ function Composer() {
   const [web, setWeb] = useState(false);
   const [peerReviewed, setPeerReviewed] = useState(false);
   const [preprints, setPreprints] = useState(true);
-  const agentMode = mode === "deep" || mode === "academic";
+  const agentMode = mode === "deep" || mode === "academic" || mode === "factcheck";
 
   const f = (k: keyof ResearchFilters) => ({ value: filters[k], onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setFilters({ ...filters, [k]: e.target.value }) });
 
@@ -84,13 +84,13 @@ function Composer() {
       catch (err) { setSubmitting(false); return setError(`${x.name}: ${(err as Error).message}`); }
     }
     if (agentMode) { // real agent: the server proposes the plan, saves the run, and waits for approval
-      const providers: Provider[] = [...(papers || mode === "academic" ? ACADEMIC_PROVIDERS : []), ...(web && mode === "deep" ? ["web" as const] : [])];
+      const providers: Provider[] = [...(papers || mode === "academic" ? ACADEMIC_PROVIDERS : []), ...(web && mode !== "academic" ? ["web" as const] : [])];
       const year = (d: string) => (d ? Number(d.slice(0, 4)) : undefined);
       const sourceFilters: SourceFilters = { year_from: year(filters.dateFrom), year_to: year(filters.dateTo), include_preprints: preprints,
         peer_reviewed_only: peerReviewed, domains: domains ?? [], exclude_domains: excluded ?? [] };
       try {
         const run = await startResearch(projectId, question.trim(), [...selected, ...uploaded].length ? [...selected, ...uploaded] : undefined,
-          { mode: mode as "deep" | "academic", providers, filters: sourceFilters });
+          { mode: mode === "factcheck" ? "fact_check" : mode as "deep" | "academic", providers, filters: sourceFilters });
         addSession(runSession(run));
         return router.push(`/app/projects/${projectId}/research/${run.id}`);
       } catch (err) { setSubmitting(false); return setError((err as Error).message); }
@@ -117,7 +117,7 @@ function Composer() {
       <PageHeader title="New research" sub="Describe what you want to find out. Choose how deep to go, add sources, and refine filters if you need to." />
       <form onSubmit={submit} className="flex flex-col gap-6" noValidate>
         <Card>
-          <Field label="Research question or objective" hint={error || "Enter starts research, Shift+Enter adds a new line. Example: Compare RAG and fine-tuning for healthcare AI using recent papers."}>
+          <Field label={mode === "factcheck" ? "Claim to check" : "Research question or objective"} hint={error || "Enter starts research, Shift+Enter adds a new line. Example: Compare RAG and fine-tuning for healthcare AI using recent papers."}>
             <textarea value={question} onChange={(e) => { setQuestion(e.target.value); setError(""); }} rows={3} aria-invalid={!!error}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }}
               className={cx(inputCls, "resize-y text-base", error && "border-danger")} />
@@ -170,7 +170,7 @@ function Composer() {
                 <label className="flex min-h-10 items-center gap-3 rounded-lg px-2 hover:bg-surface-2">
                   <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={papers || mode === "academic"} disabled={mode === "academic"} onChange={(e) => setPapers(e.target.checked)} />
                   Papers: OpenAlex, arXiv, Crossref, Semantic Scholar <span className="text-muted">(open-access full text when available, otherwise abstracts)</span></label>
-                {mode === "deep" && (
+                {mode !== "academic" && (
                   <label className="flex min-h-10 items-center gap-3 rounded-lg px-2 hover:bg-surface-2">
                     <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={web} onChange={(e) => setWeb(e.target.checked)} />
                     The web <span className="text-muted">(DuckDuckGo result summaries)</span></label>

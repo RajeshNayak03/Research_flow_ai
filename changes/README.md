@@ -16,6 +16,7 @@ This folder stores every change made to the project: planning documents, decisio
 | `2026-12-10_10_llm-gateway.md` | CR-0010: model gateway (Gemini + local Qwen) and academic/web API clients |
 | `2026-12-10_15_research-workflow.md` | CR-0015: deep research plan approval, Cancel, saved runs, live steps |
 | `2026-12-10_16_source-discovery.md` | CR-0016: paper and web source discovery, Academic mode, source filters |
+| `2026-12-11_17_evidence-and-reports.md` | CR-0017: contradictions, fact check, comparison table, report export |
 | `screenshots/` | Screenshots of the Phase 1 interface taken from automated browser checks |
 
 ## Conventions

@@ -62,6 +62,9 @@ class Document(Base):
     # Provenance of a fetched paper or web result (None for uploads): provider, url, doi, authors, year, venue,
     # is_preprint, peer_reviewed, license, full_text, query, retrieved_at, keys. See ai_engine/discovery.py.
     source: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Comparison-table row (MS §5.7): {"status": running|done|failed, "fields": {method, dataset, sample_size, results,
+    # limitations: {value, evidence} | None}, "error"}. None until extraction is asked for.
+    extraction: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 

@@ -1,0 +1,254 @@
+"""Report export from a saved research run (MS §5.15, API §11): Markdown, HTML, PDF, DOCX, and references as
+BibTeX or RIS, with APA or IEEE reference lists. Deterministic: everything comes from the saved result and
+document metadata, and a missing author, year or DOI stays missing (workflow §10: never invent one).
+
+The report is built once as a list of blocks, then each format renders the same blocks."""
+import html
+import io
+import re
+
+PROVIDER = {"openalex": "OpenAlex", "crossref": "Crossref", "arxiv": "arXiv", "semantic_scholar": "Semantic Scholar",
+            "web": "web search"}
+
+
+# ---------- references ----------
+def _split(name: str) -> tuple[str, list[str]]:
+    """'Ada M. Lovelace' or 'Lovelace, Ada M.' -> ('Lovelace', ['Ada', 'M.'])."""
+    if "," in name:
+        last, given = name.split(",", 1)
+        return last.strip(), given.split()
+    parts = name.split()
+    return (parts[-1], parts[:-1]) if parts else ("", [])
+
+
+def _initials(given: list[str]) -> str:
+    return " ".join(g[0] + "." for g in given if g)
+
+
+def _apa_authors(authors: list[str]) -> str:
+    names = [f"{last}, {_initials(given)}".rstrip(", ") for last, given in map(_split, authors)]
+    if len(names) > 20:  # APA 7: first 19, ellipsis, last
+        return ", ".join(names[:19] + ["... " + names[-1]])
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + ", & " + names[-1]
+
+
+def _ieee_authors(authors: list[str]) -> str:
+    names = [f"{_initials(given)} {last}".strip() for last, given in map(_split, authors)]
+    if len(names) > 6:
+        return names[0] + " et al."
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + (", and " if len(names) > 2 else " and ") + names[-1]
+
+
+def _meta(c: dict, doc) -> dict:
+    s = (doc.source if doc is not None else None) or {}
+    return {"title": (doc.filename if doc is not None else c["filename"]), "authors": s.get("authors") or [],
+            "year": s.get("year"), "venue": s.get("venue"), "doi": s.get("doi"), "url": s.get("url"),
+            "kind": doc.kind if doc is not None else "upload", "preprint": s.get("is_preprint"),
+            "uploaded": not s}
+
+
+def reference(c: dict, doc, style: str) -> str:
+    """One numbered entry per cited passage, so [n] in the text points at an exact page."""
+    m, page = _meta(c, doc), f"p. {c['page']}"
+    link = f"https://doi.org/{m['doi']}" if m["doi"] else m["url"]
+    if style == "ieee":
+        parts = [_ieee_authors(m["authors"]) + ","] if m["authors"] else []
+        parts.append(f"“{m['title']},”")
+        if m["uploaded"]:
+            parts.append("uploaded document,")
+        elif m["venue"]:
+            parts.append(f"{m['venue']},")
+        if m["year"]:
+            parts.append(f"{m['year']},")
+        parts.append(page + ".")
+        if m["doi"]:
+            parts.append(f"doi: {m['doi']}.")
+        elif m["url"]:
+            parts.append(f"[Online]. Available: {m['url']}")
+        return f"[{c['n']}] " + " ".join(parts)
+    # APA 7
+    year = f"({m['year']})" if m["year"] else "(n.d.)"
+    head = f"{_apa_authors(m['authors'])} {year}. {m['title']}." if m["authors"] else f"{m['title']}. {year}."
+    tail = " [Uploaded document]." if m["uploaded"] else f" {m['venue']}." if m["venue"] else ""
+    return f"{c['n']}. {head}{tail}{' ' + link if link else ''} ({page})"
+
+
+def _sources(cites: list[dict], docs: dict) -> list[tuple[dict, object]]:
+    """Unique cited documents in order of first citation."""
+    seen, out = set(), []
+    for c in cites:
+        if c["document_id"] not in seen:
+            seen.add(c["document_id"])
+            out.append((c, docs.get(c["document_id"])))
+    return out
+
+
+def _bib_escape(s: str) -> str:
+    return re.sub(r"([&%$#_])", r"\\\1", re.sub(r"[{}\\]", "", str(s)))
+
+
+def bibtex(cites: list[dict], docs: dict) -> str:
+    entries, keys = [], set()
+    for c, doc in _sources(cites, docs):
+        m = _meta(c, doc)
+        last = re.sub(r"\W", "", _split(m["authors"][0])[0]).lower() if m["authors"] else "source"
+        word = next((w for w in re.findall(r"[a-z]+", m["title"].lower()) if len(w) > 3), "doc")
+        key = base = f"{last}{m['year'] or 'nd'}{word}"
+        n = 0
+        while key in keys:
+            n += 1
+            key = f"{base}{chr(96 + n)}"
+        keys.add(key)
+        article = m["kind"] == "paper" and m["venue"] and not m["preprint"]
+        fields = [("title", m["title"]), ("author", " and ".join(m["authors"]) or None), ("year", m["year"]),
+                  ("journal" if article else "howpublished", m["venue"]), ("doi", m["doi"]), ("url", m["url"]),
+                  ("note", "Preprint" if m["preprint"] else "Uploaded document" if m["uploaded"] else None)]
+        body = ",\n".join(f"  {k} = {{{_bib_escape(v)}}}" for k, v in fields if v)
+        entries.append(f"@{'article' if article else 'misc'}{{{key},\n{body}\n}}")
+    return "\n\n".join(entries) + "\n"
+
+
+def ris(cites: list[dict], docs: dict) -> str:
+    out = []
+    for c, doc in _sources(cites, docs):
+        m = _meta(c, doc)
+        ty = "ELEC" if m["kind"] == "web" else "JOUR" if m["kind"] == "paper" and m["venue"] else "GEN"
+        lines = [f"TY  - {ty}", *[f"AU  - {a}" for a in m["authors"]], f"TI  - {m['title']}"]
+        lines += [f"PY  - {m['year']}"] * bool(m["year"]) + [f"JO  - {m['venue']}"] * bool(m["venue"])
+        lines += [f"DO  - {m['doi']}"] * bool(m["doi"]) + [f"UR  - {m['url']}"] * bool(m["url"])
+        out.append("\n".join([*lines, "ER  - "]))
+    return "\n\n".join(out) + "\n"
+
+
+# ---------- report blocks ----------
+def blocks(run, docs: dict, style: str) -> list[tuple[str, str]]:
+    """[(kind, text)] with kind h1 | h2 | p | li | small. Text is plain; renderers escape it."""
+    res, opts = run.result, run.options or {}
+    fact = opts.get("mode") == "fact_check"
+    model = res.get("model") or "unknown model"
+    b = [("h1", run.question), ("small", f"ResearchFlow AI {'fact check' if fact else 'research report'} · "
+                                         f"{run.created_at:%Y-%m-%d} · answered by {model}")]
+    b += [("h2", "Claim checked" if fact else "Objective"), ("p", run.question)]
+
+    b.append(("h2", "Methodology"))
+    providers = [PROVIDER.get(p, p) for p in opts.get("providers") or []]
+    b.append(("p", "Sources searched: " + ", ".join(["documents in this project", *providers]) + "."))
+    f = opts.get("filters") or {}
+    limits = [x for x in [
+        f.get("year_from") and f"published from {f['year_from']}", f.get("year_to") and f"up to {f['year_to']}",
+        f.get("peer_reviewed_only") and "peer-reviewed only", f.get("include_preprints") is False and "no preprints",
+        f.get("domains") and "only " + ", ".join(f["domains"]), f.get("exclude_domains") and "excluding " + ", ".join(f["exclude_domains"])] if x]
+    if limits:
+        b.append(("p", "Source filters: " + "; ".join(limits) + "."))
+    if run.plan:
+        b.append(("p", "Sub-questions searched besides the main question:"))
+        b += [("li", q) for q in run.plan]
+    b.append(("p", "Each passage was judged against the claim by a language model, and the label was then computed by fixed rules."
+               if fact else "Each claim in the answer was checked against the passage it cites, and sources that disagree were looked for."))
+    b.append(("p", "Automated checks are fallible signals, not proof. Review the cited passages before relying on a conclusion."))
+
+    if fact:
+        b += [("h2", "Verdict"), ("p", f"{res.get('verdict', 'insufficient').capitalize()}. {res['answer']}")]
+        if res.get("evidence"):
+            b.append(("h2", "Evidence"))
+            b += [("li", f"[{e['citation']}] {e['relation']}: {e['rationale']}") for e in res["evidence"]]
+    else:
+        b.append(("h2", "Findings"))
+        b += [("p", para) for para in (res.get("answer") or "").split("\n") if para.strip()]
+        if res.get("claims"):
+            b.append(("h2", "Claim checks"))
+            b += [("li", f"{c['text']} ({c['verdict']}{': ' + c['reason'] if c.get('reason') else ''})") for c in res["claims"]]
+        if res.get("contradictions"):
+            b.append(("h2", "Where sources disagree"))
+            for c in res["contradictions"]:
+                b.append(("p", c["topic"]))
+                b += [("li", f"[{s['citation']}] {s['position']}") for s in c["sides"]]
+
+    if res.get("limitations"):
+        b.append(("h2", "Limitations"))
+        b += [("li", x) for x in res["limitations"]]
+    if res.get("citations"):
+        b.append(("h2", f"References ({'IEEE' if style == 'ieee' else 'APA'})"))
+        b += [("p", reference(c, docs.get(c["document_id"]), style)) for c in res["citations"]]
+    return b
+
+
+def markdown(b: list[tuple[str, str]]) -> str:
+    fmt = {"h1": "# {}", "h2": "## {}", "li": "- {}", "p": "{}", "small": "_{}_"}
+    out, prev = "", None
+    for kind, text in b:
+        text = re.sub(r"([\\`*_#<>])", r"\\\1", text)  # keep source text from turning into markup
+        out += ("\n" if kind == prev == "li" else "\n\n" if out else "") + fmt[kind].format(text)
+        prev = kind
+    return out + "\n"
+
+
+def to_html(b: list[tuple[str, str]], title: str) -> str:
+    body, in_list = [], False
+    for kind, text in b:
+        if kind == "li" and not in_list:
+            body.append("<ul>"); in_list = True
+        if kind != "li" and in_list:
+            body.append("</ul>"); in_list = False
+        tag = {"small": "p class=meta"}.get(kind, kind)
+        body.append(f"<{tag}>{html.escape(text)}</{kind if kind != 'small' else 'p'}>")
+    if in_list:
+        body.append("</ul>")
+    css = ("body{font-family:Georgia,serif;max-width:46em;margin:2em auto;padding:0 1em;line-height:1.55;color:#1d232b}"
+           "h1{font-size:1.6em}h2{font-size:1.2em;margin-top:1.4em}.meta{color:#5b6573;font-size:.9em}li{margin:.2em 0}")
+    return (f"<!doctype html><html lang=en><head><meta charset=utf-8><title>{html.escape(title)}</title>"
+            f"<style>{css}</style></head><body>{''.join(body)}</body></html>")
+
+
+def pdf(b: list[tuple[str, str]], title: str) -> bytes:
+    import pymupdf
+
+    story = pymupdf.Story(html=to_html(b, title), user_css="body{font-family:serif;font-size:11pt}h1{font-size:18pt}h2{font-size:13pt}")
+    buf = io.BytesIO()
+    writer = pymupdf.DocumentWriter(buf)
+    page, where, more = pymupdf.paper_rect("a4"), pymupdf.paper_rect("a4") + (54, 54, -54, -54), True
+    while more:
+        device = writer.begin_page(page)
+        more, _ = story.place(where)
+        story.draw(device)
+        writer.end_page()
+    writer.close()
+    return buf.getvalue()
+
+
+def docx(b: list[tuple[str, str]]) -> bytes:
+    from docx import Document as Docx
+
+    d = Docx()
+    for kind, text in b:
+        if kind in ("h1", "h2"):
+            d.add_heading(text, level=1 if kind == "h1" else 2)
+        elif kind == "li":
+            d.add_paragraph(text, style="List Bullet")
+        else:
+            d.add_paragraph().add_run(text).italic = kind == "small"
+    buf = io.BytesIO()
+    d.save(buf)
+    return buf.getvalue()
+
+
+MEDIA = {"md": "text/markdown; charset=utf-8", "html": "text/html; charset=utf-8", "pdf": "application/pdf",
+         "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+         "bib": "application/x-bibtex; charset=utf-8", "ris": "application/x-research-info-systems; charset=utf-8"}
+
+
+def render(run, docs: dict, fmt: str, style: str) -> tuple[bytes, str, str]:
+    cites = run.result.get("citations", [])
+    if fmt == "bib":
+        return bibtex(cites, docs).encode(), MEDIA[fmt], "bib"
+    if fmt == "ris":
+        return ris(cites, docs).encode(), MEDIA[fmt], "ris"
+    b = blocks(run, docs, style)
+    data = {"md": lambda: markdown(b).encode(), "html": lambda: to_html(b, run.question).encode(),
+            "pdf": lambda: pdf(b, run.question), "docx": lambda: docx(b)}[fmt]()
+    return data, MEDIA[fmt], fmt
+
+
+def filename(question: str, ext: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", question.lower()).strip("-")[:60] or "report"
+    return f"{slug}.{ext}"

@@ -86,7 +86,7 @@ def summarize(rows: list[dict]) -> dict:
              "latency_ms_mean": statistics.mean(lat), "latency_ms_p50": statistics.median(lat)}
         if "status" in rs[0]:
             scored = [r["faithfulness"] for r in rs if r["faithfulness"] is not None]
-            s["answered_rate"] = len(scored) / len(rs)
+            s["scored_rate"] = len(scored) / len(rs)  # answered, cited and judged
             # Over answered questions only: an abstention is not an unfaithful answer.
             s["faithfulness"] = statistics.mean(scored) if scored else 0.0
             s["statuses"] = dict(Counter(r["status"] for r in rs))

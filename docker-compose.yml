@@ -1,0 +1,30 @@
+# Whole app on one machine: docker compose up --build, then open http://localhost:3000
+# Settings come from backend/.env (copy backend/.env.example). See README "Run with Docker".
+services:
+  backend:
+    build: { context: ., dockerfile: backend/Dockerfile }
+    env_file: [{ path: backend/.env, required: false }]
+    environment:
+      # Default: the Ollama already running on this computer. With `--profile ollama`, set OLLAMA_BASE=http://ollama:11434.
+      OLLAMA_BASE: ${OLLAMA_BASE:-http://host.docker.internal:11434}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: [data:/data, models:/models]
+    restart: unless-stopped
+
+  frontend:
+    build: { context: ., dockerfile: frontend/Dockerfile }
+    ports: ["3000:3000"]
+    depends_on: { backend: { condition: service_healthy } }
+    restart: unless-stopped
+
+  # Optional: Ollama in a container instead of on the host. docker compose --profile ollama up
+  ollama:
+    image: ollama/ollama
+    profiles: [ollama]
+    volumes: [ollama:/root/.ollama]
+    restart: unless-stopped
+
+volumes:
+  data:
+  models:
+  ollama:

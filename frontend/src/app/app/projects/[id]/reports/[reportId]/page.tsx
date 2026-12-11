@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Download } from "lucide-react";
 import { ButtonLink, Card, StateView, cx, inputCls } from "@/components/ui";
-import { exportUrl, getRun, type ExportFormat } from "@/lib/api";
+import { RUN_FINISHED, exportUrl, getRun, type ExportFormat } from "@/lib/api";
 
 const FORMATS: [ExportFormat, string][] = [["pdf", "PDF"], ["docx", "Word"], ["md", "Markdown"], ["html", "HTML"], ["bib", "BibTeX"], ["ris", "RIS"]];
 
@@ -17,7 +17,7 @@ export default function RunReport() {
 
   if (run.isLoading) return <StateView state="loading" />;
   if (!run.data) return <StateView state="denied" action={<ButtonLink href="/app/reports" variant="secondary">All reports</ButtonLink>} />;
-  if (run.data.status !== "completed") {
+  if (!RUN_FINISHED.includes(run.data.status)) {
     return <StateView state="empty" action={<><p className="text-sm text-muted">This run has not finished, so there is no report yet.</p>
       <ButtonLink href={`/app/projects/${id}/research/${reportId}`} variant="secondary">Open the run</ButtonLink></>} />;
   }

@@ -118,6 +118,9 @@ export interface ChatResult {
   /** answered | uncited (no valid citation, so not grounded) | insufficient_evidence | general | completed | partial */
   status: string; claims: Claim[]; limitations: string[];
   contradictions?: Contradiction[];
+  /** Research runs: what the run used, and why it stopped early if the budget ran out. */
+  budget?: RunBudget & { seconds: number; model_calls: number; search_calls: number };
+  budget_exhausted?: string | null;
   /** Comparative runs: items x dimensions; every cell cites passages and passed claim verification. */
   comparison?: { items: string[]; dimensions: string[]; cells: { item: string; dimension: string; text: string; verdict: Verdict; citations: number[] }[] } | null;
   /** Fact-check runs only. */
@@ -166,7 +169,9 @@ export function parseSse(block: string): ChatEvent | null {
 }
 
 // ---------- deep research runs (plan approval, cancel, resume; saved on the server) ----------
-export type RunStatus = "planning" | "awaiting_approval" | "running" | "completed" | "failed" | "cancelled";
+/** Workflow §8 states. partial: finished with unresolved evidence or a used-up budget; its report is still readable. */
+export type RunStatus = "planning" | "awaiting_approval" | "queued" | "running" | "retry_wait" | "verifying" | "completed" | "partial" | "failed" | "cancelled";
+export const RUN_FINISHED: RunStatus[] = ["completed", "partial"];
 export const ACADEMIC_PROVIDERS = ["openalex", "crossref", "arxiv", "semantic_scholar"] as const;
 export type Provider = (typeof ACADEMIC_PROVIDERS)[number] | "web";
 export interface SourceFilters {
@@ -186,7 +191,9 @@ export interface RouteResult {
 }
 export const routeQuestion = (project_id: string, question: string) =>
   req<RouteResult>("/route", { method: "POST", body: JSON.stringify({ project_id, question }) });
-export interface RunOptions { mode?: RunMode; providers?: Provider[]; filters?: SourceFilters; routing?: RouteResult | null }
+/** Per-run limits; the server caps them (60-3600 s, 5-200 model calls, 0-60 searches). */
+export interface RunBudget { max_seconds: number; max_model_calls: number; max_search_calls: number }
+export interface RunOptions { mode?: RunMode; providers?: Provider[]; filters?: SourceFilters; routing?: RouteResult | null; budget?: RunBudget }
 export interface ResearchRun {
   id: string; project_id: string; question: string; document_ids: string[] | null; options: RunOptions | null; status: RunStatus;
   plan: string[] | null; result: ChatResult | null; error: string; created_at: string; event_count: number;
@@ -196,7 +203,7 @@ export interface ProgressEvent {
   type: string; step?: string; message?: string; subquestions?: string[]; query?: string; count?: number; supported?: number; total?: number;
   added?: number; titles?: string[]; counts?: Record<string, number>; errors?: Record<string, string>;
 }
-export const RUN_ACTIVE: RunStatus[] = ["planning", "running"];
+export const RUN_ACTIVE: RunStatus[] = ["planning", "queued", "running", "retry_wait", "verifying"];
 
 export const startResearch = (project_id: string, question: string, document_ids?: string[], options: RunOptions = {}) =>
   req<ResearchRun>("/research", { method: "POST", body: JSON.stringify({ project_id, question, document_ids, ...options }) });

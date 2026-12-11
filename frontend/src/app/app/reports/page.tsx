@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { ScrollText } from "lucide-react";
 import { Card, PageHeader, StateView } from "@/components/ui";
-import { getProjects, getRuns } from "@/lib/api";
+import { RUN_FINISHED, getProjects, getRuns } from "@/lib/api";
 
 /** Every completed research or fact-check run is a report that can be exported. */
 export default function Reports() {
@@ -13,7 +13,7 @@ export default function Reports() {
     queryFn: async () => {
       const projects = await getProjects();
       const runs = await Promise.all(projects.map(async (p) => (await getRuns(p.id)).map((r) => ({ ...r, projectName: p.name }))));
-      return runs.flat().filter((r) => r.status === "completed").sort((a, b) => b.created_at.localeCompare(a.created_at));
+      return runs.flat().filter((r) => RUN_FINISHED.includes(r.status)).sort((a, b) => b.created_at.localeCompare(a.created_at));
     },
   });
   return (

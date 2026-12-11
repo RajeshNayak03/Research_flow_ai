@@ -3,6 +3,7 @@ import hashlib
 import json
 from contextlib import asynccontextmanager
 from datetime import datetime, time, timezone
+import random
 import threading
 import time as clock
 from typing import Annotated, Literal
@@ -35,15 +36,17 @@ async def lifespan(_: FastAPI):
     with dbm.SessionLocal() as db:  # uploads interrupted by a restart can't resume; say so instead of hanging
         db.query(Document).filter(Document.status.notin_(TERMINAL)).update(
             {"status": "failed", "error": "Interrupted by a server restart. Upload again."})
-        # A run's plan is saved, so a run cut off mid-way goes back to plan review and can be run again.
-        db.query(ResearchRun).filter_by(status="running").update(
-            {"status": "awaiting_approval", "error": "Interrupted by a server restart. Review the plan and run it again."})
+        # Runs cut off mid-way are queued again and resume from their last checkpoint (workflow §8).
+        resume = [r.id for r in db.query(ResearchRun).filter(ResearchRun.status.in_(WORKER_RUN))]
+        db.query(ResearchRun).filter(ResearchRun.id.in_(resume)).update({"status": "queued"})
         db.query(ResearchRun).filter_by(status="planning").update(
             {"status": "failed", "error": "Interrupted by a server restart while planning. Start again."})
         for d in db.query(Document).filter(Document.extraction.isnot(None)):
             if d.extraction.get("status") == "running":
                 d.extraction = {"status": "failed", "error": "Interrupted by a server restart. Extract again."}
         db.commit()
+    for rid in resume:
+        _start_worker(rid, resume=True)
     yield
 
 
@@ -356,7 +359,13 @@ def _save(pid, mode, answer, cites, meta, status, claims=None, limitations=None,
 
 
 # ---------- deep research runs: plan approval, cancel, resume ----------
-ACTIVE_RUN = {"planning", "running"}  # a worker thread owns the run in these states
+# Run states (workflow §8): planning -> awaiting_approval -> queued -> running <-> retry_wait, running <-> verifying
+# -> completed | partial | failed | cancelled. A worker thread owns the run in the ACTIVE states.
+WORKER_RUN = {"queued", "running", "retry_wait", "verifying"}
+ACTIVE_RUN = {"planning", *WORKER_RUN}
+FINISHED_RUN = {"completed", "partial"}  # have a result that can be read and exported
+RETRY_DELAYS = (10, 30, 90)  # seconds before each retry after a transient failure, plus up to 25% jitter
+_emit_lock = threading.Lock()  # sub-questions run in parallel threads; appends to the event list must not race
 _cancels: dict[str, threading.Event] = {}
 
 
@@ -383,7 +392,15 @@ class ResearchIn(BaseModel):
     mode: Literal["deep", "academic", "comparative", "technical", "fact_check"] = "deep"
     providers: list[Provider] | None = None
     filters: SourceFilters = SourceFilters()
+    budget: "RunBudget" = Field(default_factory=lambda: RunBudget())
     routing: "RouteOut | None" = None  # the automatic routing decision the user accepted or overrode, kept with the run
+
+
+class RunBudget(BaseModel):
+    """Per-run limits (workflow §2 "Select mode and budget", §8). Server caps keep a run from hogging the laptop."""
+    max_seconds: int = Field(default=int(ai_engine.config.RUN_MAX_SECONDS), ge=60, le=3600)
+    max_model_calls: int = Field(default=ai_engine.config.RUN_MAX_MODEL_CALLS, ge=5, le=200)
+    max_search_calls: int = Field(default=ai_engine.config.RUN_MAX_SEARCH_CALLS, ge=0, le=60)
 
 
 class RouteIn(BaseModel):
@@ -434,10 +451,13 @@ def _update_run(rid: str, only_if: set[str] | None = None, **fields) -> bool:
 
 
 def _emit(rid: str, event: dict) -> None:
-    with dbm.SessionLocal() as s:
+    with _emit_lock, dbm.SessionLocal() as s:
         r = s.get(ResearchRun, rid)
         if r is not None and r.status in ACTIVE_RUN:
-            r.events = [*(r.events or []), event]
+            if event["type"] == "phase":  # running <-> verifying is a status change, not a progress line
+                r.status = event["phase"]
+            else:
+                r.events = [*(r.events or []), event]
             s.commit()
 
 
@@ -471,36 +491,67 @@ def _wait_for_documents(rid: str, pid: str, doc_ids: list[str] | None, cancel: t
     raise ValueError("Documents took longer than 10 minutes to process.")
 
 
-def _research_job(rid: str, cancel: threading.Event) -> None:
+def _start_worker(rid: str, resume: bool = False) -> None:
+    _cancels[rid] = cancel = threading.Event()
+    threading.Thread(target=_research_job, args=(rid, cancel, resume), daemon=True).start()
+
+
+TRANSIENT = (llm.ModelUnavailable, ConnectionError, TimeoutError)
+
+
+def _research_job(rid: str, cancel: threading.Event, resume: bool = False) -> None:
+    """Worker for one run. A transient failure (no model reachable, a dropped connection) puts the run in retry_wait,
+    then it resumes from its last checkpoint; after the last retry it fails. Budget exhaustion ends it as partial."""
     try:
         with dbm.SessionLocal() as s:
             r = s.get(ResearchRun, rid)
             pid, question, doc_ids, plan = r.project_id, r.question, r.document_ids, r.plan or []
             uid, opts = r.user_id, r.options or {}
             allow_cloud = s.get(Project, pid).allow_cloud_for_documents
+        _update_run(rid, WORKER_RUN, status="running")
         providers = opts.get("providers") or []
         _wait_for_documents(rid, pid, doc_ids, cancel, need_docs=not providers)
         find = discover.make(pid, uid, providers, opts.get("filters")) if providers else None
         emit = lambda e: e["type"] != "done" and _emit(rid, e)
-        if opts.get("mode") == "fact_check":
-            result = _fact_result(pid, ai_engine.check_fact(pid, question, on_event=emit, allow_cloud=allow_cloud,
-                                                            doc_ids=doc_ids, cancel=cancel, discover=find))
-        else:
-            result = _research_result(pid, ai_engine.run_research(pid, question, on_event=emit, allow_cloud=allow_cloud,
-                                                                  doc_ids=doc_ids, subquestions=plan, cancel=cancel,
-                                                                  discover=find, mode=opts.get("mode") or "deep"))
-        _update_run(rid, {"running"}, status="completed", result=result)
+        for attempt in range(len(RETRY_DELAYS) + 1):
+            try:
+                if opts.get("mode") == "fact_check":
+                    result = _fact_result(pid, ai_engine.check_fact(pid, question, on_event=emit, allow_cloud=allow_cloud,
+                                                                    doc_ids=doc_ids, cancel=cancel, discover=find))
+                else:
+                    result = _research_result(pid, ai_engine.run_research(
+                        pid, question, on_event=emit, allow_cloud=allow_cloud, doc_ids=doc_ids, subquestions=plan,
+                        cancel=cancel, discover=find, mode=opts.get("mode") or "deep", run_id=opts.get("thread") or rid,
+                        resume=resume, budget=opts.get("budget")))
+                break
+            except TRANSIENT as e:
+                if attempt == len(RETRY_DELAYS):
+                    raise
+                delay = RETRY_DELAYS[attempt] * (1 + random.random() / 4)
+                _update_run(rid, WORKER_RUN, status="retry_wait")
+                _emit(rid, {"type": "status", "step": "retry", "message": f"{_plain(e)}. Retrying in {round(delay)} s "
+                                                                          f"(attempt {attempt + 2} of {len(RETRY_DELAYS) + 1})"})
+                if cancel.wait(delay):
+                    raise ai_engine.Cancelled()
+                _update_run(rid, WORKER_RUN, status="running")
+                resume = True  # carry on from the last checkpoint, not from the start
+        status = "completed" if result["status"] in ("completed", "answered") else "partial"
+        _update_run(rid, WORKER_RUN, status=status, result=result)
     except ai_engine.Cancelled:
         pass  # the cancel endpoint already set the status
     except llm.ModelUnavailable as e:
-        _update_run(rid, {"running"}, status="failed", error=f"No model available: {e}")
+        _update_run(rid, WORKER_RUN, status="failed", error=f"No model available: {e}")
     except ValueError as e:
-        _update_run(rid, {"running"}, status="failed", error=str(e))
+        _update_run(rid, WORKER_RUN, status="failed", error=str(e))
     except Exception:
-        _update_run(rid, {"running"}, status="failed",
+        _update_run(rid, WORKER_RUN, status="failed",
                     error="Something went wrong during research. Check that Ollama is running, then try again.")
     finally:
         _cancels.pop(rid, None)
+
+
+def _plain(e: Exception) -> str:
+    return "No model was reachable" if isinstance(e, llm.ModelUnavailable) else "A connection failed"
 
 
 def _research_result(pid: str, item: dict) -> dict:
@@ -520,6 +571,7 @@ def _research_result(pid: str, item: dict) -> dict:
                                        "text": rag.number_claim(c["text"], ids),
                                        "citations": [ids[i] for i in c["evidence_ids"] if i in ids]} for c in table["cells"]]}
     return _save(pid, "deep", text, cites, item.get("model"), item["status"], claims=claims,
+                 budget=item.get("budget"), budget_exhausted=item.get("budget_exhausted"),
                  limitations=item.get("limitations", []), contradictions=contradictions, comparison=comparison)
 
 
@@ -553,15 +605,15 @@ def start_research(body: ResearchIn, user: User = Depends(current_user), db: DB 
     r = ResearchRun(project_id=p.id, user_id=user.id, question=body.question.strip(), document_ids=body.document_ids or None,
                     options={"mode": body.mode, "providers": list(dict.fromkeys(providers)),
                              "filters": body.filters.model_dump(),
-                             "routing": body.routing.model_dump() if body.routing else None})
+                             "routing": body.routing.model_dump() if body.routing else None,
+                             "budget": body.budget.model_dump()})
     if body.mode == "fact_check":  # nothing to plan: run straight away
         r.plan, r.status = [], "running"
     db.add(r)
     db.add(Message(project_id=p.id, role="user", mode=body.mode if body.mode == "fact_check" else "deep", content=r.question))
     db.commit()
     if body.mode == "fact_check":
-        _cancels[r.id] = cancel = threading.Event()
-        threading.Thread(target=_research_job, args=(r.id, cancel), daemon=True).start()
+        _start_worker(r.id)
     else:
         threading.Thread(target=_plan_job, args=(r.id, r.question, body.mode), daemon=True).start()
     return run_out(r)
@@ -594,10 +646,11 @@ def approve_plan(rid: str, body: PlanIn, user: User = Depends(current_user), db:
     r = own_run(db, user, rid)
     if r.status in ACTIVE_RUN or r.status == "completed" or r.plan is None:
         raise HTTPException(409, f"This run is {r.status.replace('_', ' ')}; its plan can't be approved now.")
-    r.plan, r.status, r.events, r.result, r.error = body.subquestions, "running", [], None, ""
+    # A fresh checkpoint thread per attempt, so a re-run never resumes an older attempt's state.
+    r.plan, r.status, r.events, r.result, r.error = body.subquestions, "queued", [], None, ""
+    r.options = {**(r.options or {}), "thread": dbm.new_id()}
     db.commit()
-    _cancels[rid] = cancel = threading.Event()
-    threading.Thread(target=_research_job, args=(rid, cancel), daemon=True).start()
+    _start_worker(rid)
     return run_out(r)
 
 
@@ -705,7 +758,7 @@ def references(pid: str, style: Literal["apa", "ieee"] = "apa", user: User = Dep
     own_project(db, user, pid)
     docs = _library(db, pid)
     cited: dict[str, int] = {}
-    for (res,) in db.query(ResearchRun.result).filter_by(project_id=pid, status="completed"):
+    for (res,) in db.query(ResearchRun.result).filter_by(project_id=pid).filter(ResearchRun.status.in_(FINISHED_RUN)):
         for did in {c["document_id"] for c in (res or {}).get("citations", [])}:
             cited[did] = cited.get(did, 0) + 1
     ident = {d.id: discovery.keys({"doi": (d.source or {}).get("doi"), "url": (d.source or {}).get("url"),
@@ -738,8 +791,8 @@ def export_run(rid: str, format: Literal["md", "html", "pdf", "docx", "bib", "ri
     """The run's verified report with claim checks, contradictions, limitations and references, or its
     references alone as BibTeX/RIS. Built from saved data only: nothing is re-generated by a model."""
     r = own_run(db, user, rid)
-    if r.status != "completed" or not r.result:
-        raise HTTPException(409, "Only a completed research run can be exported.")
+    if r.status not in FINISHED_RUN or not r.result:
+        raise HTTPException(409, "Only a finished research run can be exported.")
     ids = {c["document_id"] for c in r.result.get("citations", [])}
     docs = {d.id: d for d in db.query(Document).filter(Document.id.in_(ids))} if ids else {}
     data, media, ext = export.render(r, docs, format, style)

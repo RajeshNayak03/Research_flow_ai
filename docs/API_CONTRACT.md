@@ -73,7 +73,14 @@ Runs are saved in the `research_runs` table, so they survive a reload, another b
 | POST | /research/{rid}/cancel | run in `cancelled`. The worker stops before its next step and its result is discarded |
 | GET | /research/{rid}/events | SSE. `research.progress` (id = event number) replays the saved agent events, then follows live ones: `{type:"status", step, message}` (step: wait, plan, retrieve, synthesize, verify, refine), `{type:"plan", subquestions}`, `{type:"search", query}`, `{type:"evidence", count}`, `{type:"verification", supported, total}`. `run.status` (the run) whenever the status changes; the stream ends once the run is not `planning`/`running`. Resumes from `?after=n` or `Last-Event-ID` |
 
-Run: `{id, project_id, question, document_ids, status: planning|awaiting_approval|running|completed|failed|cancelled, plan, result, error, created_at, event_count}`.
+Run: `{id, project_id, question, document_ids, options, status, plan, result, error, created_at, event_count}`.
+Status follows workflow §8: `planning → awaiting_approval → queued → running ⇄ verifying`, `running → retry_wait → running`
+after a transient failure (no model reachable, dropped connection; waits 10/30/90 s with jitter, then resumes from the last
+checkpoint; fails after the third retry), ending in `completed`, `partial` (unresolved evidence or a used-up budget; the
+report is readable and exportable), `failed` or `cancelled`. Every finished agent step is checkpointed
+(`DATA_DIR/checkpoints.sqlite`), so after a server restart active runs are queued and resume where they stopped.
+`POST /research` takes `budget: {max_seconds 60-3600, max_model_calls 5-200, max_search_calls 0-60}` (defaults 1800/60/24);
+`result.budget` reports what was used and `result.budget_exhausted` why it stopped early, if it did.
 `result` has the `job.completed` shape above, with `status` `completed`, `partial` or `insufficient_evidence`, plus `claims: [{text, verdict:
 supported|partial|contradicted|unsupported|unverified, reason, citations: [n]}]` and `limitations`. `error` explains a failure, a planner
 that gave no sub-questions, or a run interrupted by a restart (a running run goes back to `awaiting_approval` with its plan kept).

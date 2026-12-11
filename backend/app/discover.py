@@ -2,6 +2,7 @@
 ai_engine.discovery and saves each new result as a Document (kind paper|web) with its provenance, so the
 evidence viewer, citations and delete work exactly as for uploads."""
 import hashlib
+import threading
 
 import ai_engine
 from ai_engine import config as engine_config, discovery
@@ -15,22 +16,26 @@ def make(project_id: str, user_id: str, providers: list[str], filters: dict | No
         seen = {k for (src,) in s.query(Document.source).filter(Document.project_id == project_id,
                                                                  Document.status != "failed")
                 if src for k in src.get("keys", [])}
-    full_text_left = [engine_config.FULLTEXT_PER_RUN]  # the agent calls discover() one query at a time
+    full_text_left = [engine_config.FULLTEXT_PER_RUN]
+    lock = threading.Lock()  # the agent runs sub-questions in parallel; claim each work and full-text slot once
 
     def discover(query: str) -> dict:
-        recs, report = discovery.find(query, providers, filters, seen)
+        with lock:
+            known = set(seen)
+        recs, report = discovery.find(query, providers, filters, known)  # network: outside the lock
         added, titles = [], []
         for r in recs:
             if len(added) >= engine_config.DISCOVER_NEW_PER_QUERY:
                 break
-            if discovery.keys(r) & seen:  # same work as an earlier result of this query
-                continue
-            seen.update(discovery.keys(r))
-            want_full = full_text_left[0] > 0 and bool(r.get("pdf_url"))
+            with lock:
+                if discovery.keys(r) & seen:  # same work as an earlier result of this or a parallel query
+                    continue
+                seen.update(discovery.keys(r))
+                want_full = full_text_left[0] > 0 and bool(r.get("pdf_url"))
+                full_text_left[0] -= want_full
             if doc_id := _save(project_id, user_id, r, query, want_full):
                 added.append(doc_id)
                 titles.append(r["title"])
-                full_text_left[0] -= want_full
         return {"doc_ids": added, "titles": titles, **report}
 
     return discover

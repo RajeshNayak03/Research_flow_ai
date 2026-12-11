@@ -8,6 +8,7 @@ import {
 import { Badge, Button, ButtonLink, Card, StateView, Tabs, Toast, VerdictBadge, cx, inputCls } from "@/components/ui";
 import { EvidencePanel } from "@/components/EvidencePanel";
 import { LiveAnswer } from "@/components/LiveAnswer";
+import { ResearchRunView } from "@/components/ResearchRun";
 import { useQuery } from "@tanstack/react-query";
 import { getDocuments, getProject } from "@/lib/api";
 import { buildRunEvents, deriveTasks, playRun, type TaskState } from "@/lib/mock-api";
@@ -269,11 +270,13 @@ export default function RunPage() {
   const docs = useQuery({ queryKey: ["documents", projectId], queryFn: () => getDocuments(projectId) });
 
   if (!hydrated) return <StateView state="loading" />;
+  // Deep research runs live on the server (ids without the "s-" prefix), so they open in any browser.
+  if (session?.mode === "deep" || (!session && !runId.startsWith("s-"))) return <ResearchRunView runId={runId} />;
   if (!session) {
     return <StateView state="denied" action={<ButtonLink href="/app/research/new" variant="secondary">Start a new research task</ButtonLink>} />;
   }
   const mode = modeById(session.mode);
-  const live = ["quick", "document", "deep"].includes(session.mode); // real backend; the other modes stay labelled samples
+  const live = ["quick", "document"].includes(session.mode); // real backend; the other modes stay labelled samples
   const names = session.attachments.map((a) => docs.data?.find((d) => d.id === a)?.title ?? a);
 
   return (

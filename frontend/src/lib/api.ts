@@ -51,14 +51,27 @@ export const setAllowCloud = async (id: string, allow: boolean) =>
   toProject(await req<ApiProject>(`/projects/${id}`, { method: "PATCH", body: JSON.stringify({ allow_cloud_for_documents: allow }) }));
 
 // ---------- documents ----------
-interface ApiDoc { id: string; project_id: string; filename: string; kind: "pdf" | "docx" | "txt"; size: number; status: string; error: string; pages: number; created_at: string }
+/** Provenance of a paper or web result found by source discovery; null for uploads. */
+export interface DocSource {
+  provider: string; url: string | null; doi: string | null; authors: string[]; year: number | null; venue: string | null;
+  is_preprint: boolean; peer_reviewed: boolean | null; license: string | null; full_text: boolean; query: string; retrieved_at: string;
+}
+interface ApiDoc { id: string; project_id: string; filename: string; kind: "pdf" | "docx" | "txt" | "paper" | "web"; size: number; status: string; error: string; pages: number; source: DocSource | null; created_at: string }
 const STATUS: Record<string, DocStatus> = { queued: "uploaded", parsing: "parsing", embedding: "indexing", ready: "ready", failed: "failed" };
-export type RealDoc = SourceDoc & { error: string; pageCount: number };
-const toDoc = (d: ApiDoc): RealDoc => ({
-  id: d.id, projectId: d.project_id, title: d.filename, authors: [], year: Number(d.created_at.slice(0, 4)),
-  venue: "Uploaded document", kind: d.kind, sourceType: "Upload", status: STATUS[d.status] ?? "uploaded",
-  sizeKb: Math.round(d.size / 1024), addedAt: d.created_at.slice(0, 10), pages: [], error: d.error, pageCount: d.pages,
-});
+export type RealDoc = SourceDoc & { error: string; pageCount: number; source: DocSource | null };
+const PROVIDER: Record<string, string> = { openalex: "OpenAlex", crossref: "Crossref", arxiv: "arXiv", semantic_scholar: "Semantic Scholar", web: "Web search" };
+const sourceType = (s: DocSource): SourceDoc["sourceType"] =>
+  s.provider === "web" ? "Web" : s.is_preprint ? "Preprint" : s.peer_reviewed ? "Peer-reviewed" : "Report";
+const toDoc = (d: ApiDoc): RealDoc => {
+  const s = d.source;
+  return {
+    id: d.id, projectId: d.project_id, title: d.filename, authors: s?.authors ?? [], year: s?.year ?? Number(d.created_at.slice(0, 4)),
+    venue: s ? [s.venue, `via ${PROVIDER[s.provider] ?? s.provider}`, s.full_text ? "full text" : "abstract only"].filter(Boolean).join(" · ") : "Uploaded document",
+    doi: s?.doi ?? undefined, url: s?.url ?? undefined,
+    kind: d.kind, sourceType: s ? sourceType(s) : "Upload", status: STATUS[d.status] ?? "uploaded",
+    sizeKb: Math.round(d.size / 1024), addedAt: d.created_at.slice(0, 10), pages: [], error: d.error, pageCount: d.pages, source: s,
+  };
+};
 
 export async function getDocuments(projectId?: string): Promise<RealDoc[]> {
   // shortcut: no cross-project endpoint yet, so "all documents" is one request per project; add GET /documents if this gets slow
@@ -141,6 +154,51 @@ export function parseSse(block: string): ChatEvent | null {
     else if (line.startsWith("data: ")) data += line.slice(6);
   }
   return event && data ? ({ event, data: JSON.parse(data) } as ChatEvent) : null;
+}
+
+// ---------- deep research runs (plan approval, cancel, resume; saved on the server) ----------
+export type RunStatus = "planning" | "awaiting_approval" | "running" | "completed" | "failed" | "cancelled";
+export const ACADEMIC_PROVIDERS = ["openalex", "crossref", "arxiv", "semantic_scholar"] as const;
+export type Provider = (typeof ACADEMIC_PROVIDERS)[number] | "web";
+export interface SourceFilters {
+  year_from?: number; year_to?: number; include_preprints?: boolean; peer_reviewed_only?: boolean; domains?: string[]; exclude_domains?: string[];
+}
+/** "https://www.nature.com/x, arxiv.org" -> ["nature.com", "arxiv.org"]; null if an entry isn't a domain. */
+export function parseDomains(text: string): string[] | null {
+  const out = text.split(/[\s,]+/).filter(Boolean).map((x) => x.toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split("/")[0]);
+  return out.every((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)) ? out : null;
+}
+
+export interface RunOptions { mode?: "deep" | "academic"; providers?: Provider[]; filters?: SourceFilters }
+export interface ResearchRun {
+  id: string; project_id: string; question: string; document_ids: string[] | null; options: RunOptions | null; status: RunStatus;
+  plan: string[] | null; result: ChatResult | null; error: string; created_at: string; event_count: number;
+}
+/** One real agent step: status (step + message), plan, sources (papers/web found), search (query), evidence (count), verification. */
+export interface ProgressEvent {
+  type: string; step?: string; message?: string; subquestions?: string[]; query?: string; count?: number; supported?: number; total?: number;
+  added?: number; titles?: string[]; counts?: Record<string, number>; errors?: Record<string, string>;
+}
+export const RUN_ACTIVE: RunStatus[] = ["planning", "running"];
+
+export const startResearch = (project_id: string, question: string, document_ids?: string[], options: RunOptions = {}) =>
+  req<ResearchRun>("/research", { method: "POST", body: JSON.stringify({ project_id, question, document_ids, ...options }) });
+export const getRun = (id: string) => req<ResearchRun>(`/research/${id}`);
+export const getRuns = async (projectId: string) => (await req<{ items: ResearchRun[] }>(`/projects/${projectId}/research`)).items;
+export const approvePlan = (id: string, subquestions: string[]) =>
+  req<ResearchRun>(`/research/${id}/approve`, { method: "POST", body: JSON.stringify({ subquestions }) });
+export const cancelRun = (id: string) => req<ResearchRun>(`/research/${id}/cancel`, { method: "POST" });
+
+/** Replays the run's saved events, then follows it live. EventSource resumes with Last-Event-ID if the line drops. */
+export function watchRun(id: string, onProgress: (e: ProgressEvent) => void, onStatus: (r: ResearchRun) => void) {
+  const es = new EventSource(`${BASE}/research/${id}/events`);
+  es.addEventListener("research.progress", (m) => onProgress(JSON.parse(m.data)));
+  es.addEventListener("run.status", (m) => {
+    const r: ResearchRun = JSON.parse(m.data);
+    onStatus(r);
+    if (!RUN_ACTIVE.includes(r.status)) es.close(); // otherwise EventSource reconnects forever
+  });
+  return () => es.close();
 }
 
 // ---------- usage ----------

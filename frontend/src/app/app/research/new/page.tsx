@@ -4,7 +4,8 @@ import { Suspense, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Link2, Paperclip, Plus, X } from "lucide-react";
 import { Badge, Button, Card, Field, PageHeader, cx, inputCls } from "@/components/ui";
-import { getDocuments, getProjects, uploadDocument } from "@/lib/api";
+import { ACADEMIC_PROVIDERS, getDocuments, parseDomains, getProjects, startResearch, uploadDocument, type Provider, type SourceFilters } from "@/lib/api";
+import { runSession } from "@/components/ResearchRun";
 import { pickResult, type ModeId } from "@/lib/mock-data";
 import { MODES, modeById } from "@/lib/modes";
 import { STYLES } from "@/lib/citations";
@@ -38,6 +39,12 @@ function Composer() {
   const [showFilters, setShowFilters] = useState(false);
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
   const [error, setError] = useState("");
+  // Source discovery for deep/academic runs: papers are on by default, the web is opt-in (unofficial search).
+  const [papers, setPapers] = useState(true);
+  const [web, setWeb] = useState(false);
+  const [peerReviewed, setPeerReviewed] = useState(false);
+  const [preprints, setPreprints] = useState(true);
+  const agentMode = mode === "deep" || mode === "academic";
 
   const f = (k: keyof ResearchFilters) => ({ value: filters[k], onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setFilters({ ...filters, [k]: e.target.value }) });
 
@@ -66,6 +73,8 @@ function Composer() {
     if (submitting) return; // prevent duplicate submission
     if (question.trim().length < 8) return setError("Describe your question in a few more words (at least 8 characters).");
     if (!projectId) return setError("Create a project first: answers and documents are saved inside a project.");
+    const domains = parseDomains(filters.preferred), excluded = parseDomains(filters.excluded);
+    if (agentMode && (!domains || !excluded)) { setShowFilters(true); return setError("Domains must look like nature.com or arxiv.org, separated by commas."); }
     setSubmitting(true);
     const m = modeById(mode);
     // Upload new files into the project first; the run page waits for them to finish processing.
@@ -73,6 +82,18 @@ function Composer() {
     for (const x of files.filter((f) => !f.error)) {
       try { uploaded.push((await uploadDocument(projectId, x.file)).doc.id); }
       catch (err) { setSubmitting(false); return setError(`${x.name}: ${(err as Error).message}`); }
+    }
+    if (agentMode) { // real agent: the server proposes the plan, saves the run, and waits for approval
+      const providers: Provider[] = [...(papers || mode === "academic" ? ACADEMIC_PROVIDERS : []), ...(web && mode === "deep" ? ["web" as const] : [])];
+      const year = (d: string) => (d ? Number(d.slice(0, 4)) : undefined);
+      const sourceFilters: SourceFilters = { year_from: year(filters.dateFrom), year_to: year(filters.dateTo), include_preprints: preprints,
+        peer_reviewed_only: peerReviewed, domains: domains ?? [], exclude_domains: excluded ?? [] };
+      try {
+        const run = await startResearch(projectId, question.trim(), [...selected, ...uploaded].length ? [...selected, ...uploaded] : undefined,
+          { mode: mode as "deep" | "academic", providers, filters: sourceFilters });
+        addSession(runSession(run));
+        return router.push(`/app/projects/${projectId}/research/${run.id}`);
+      } catch (err) { setSubmitting(false); return setError((err as Error).message); }
     }
     const id = `s-${Date.now().toString(36)}`;
     addSession({
@@ -84,7 +105,7 @@ function Composer() {
     router.push(`/app/projects/${projectId}/research/${id}`);
   };
 
-  const chipLabels: Partial<Record<keyof ResearchFilters, string>> = { dateFrom: "From", dateTo: "To", region: "Region", preferred: "Prefer", excluded: "Exclude", sourceScope: "Scope", level: "Level", language: "Language", length: "Length", citationStyle: "Style" };
+  const chipLabels: Partial<Record<keyof ResearchFilters, string>> = { dateFrom: "From", dateTo: "To", region: "Region", preferred: "Only", excluded: "Exclude", level: "Level", language: "Language", length: "Length", citationStyle: "Style" };
   const activeChips = (Object.keys(chipLabels) as (keyof ResearchFilters)[])
     .filter((k) => filters[k] !== DEFAULT_FILTERS[k])
     .map((k) => [k, `${chipLabels[k]}: ${filters[k]}`] as const);
@@ -142,6 +163,29 @@ function Composer() {
             )}
           </fieldset>
 
+          {agentMode && (
+            <fieldset>
+              <legend className="mb-2 text-sm font-medium">Also search</legend>
+              <div className="flex flex-col gap-1 text-sm">
+                <label className="flex min-h-10 items-center gap-3 rounded-lg px-2 hover:bg-surface-2">
+                  <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={papers || mode === "academic"} disabled={mode === "academic"} onChange={(e) => setPapers(e.target.checked)} />
+                  Papers: OpenAlex, arXiv, Crossref, Semantic Scholar <span className="text-muted">(open-access full text when available, otherwise abstracts)</span></label>
+                {mode === "deep" && (
+                  <label className="flex min-h-10 items-center gap-3 rounded-lg px-2 hover:bg-surface-2">
+                    <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={web} onChange={(e) => setWeb(e.target.checked)} />
+                    The web <span className="text-muted">(DuckDuckGo result summaries)</span></label>
+                )}
+                <label className="flex min-h-10 items-center gap-3 rounded-lg px-2 hover:bg-surface-2">
+                  <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={peerReviewed} onChange={(e) => setPeerReviewed(e.target.checked)} />
+                  Peer-reviewed papers only <span className="text-muted">(where the source says so)</span></label>
+                <label className="flex min-h-10 items-center gap-3 rounded-lg px-2 hover:bg-surface-2">
+                  <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={preprints && !peerReviewed} disabled={peerReviewed} onChange={(e) => setPreprints(e.target.checked)} />
+                  Include preprints</label>
+              </div>
+              <p className="mt-1 text-xs text-muted">Found sources are added to this project with their DOI or link, and cited like your files. Date and domain filters are under Filters below.</p>
+            </fieldset>
+          )}
+
           <div className="grid gap-4 md:grid-cols-2">
             <div>
               <p className="mb-2 text-sm font-medium">Upload files</p>
@@ -198,11 +242,8 @@ function Composer() {
               <Field label="Published from"><input type="date" className={inputCls} {...f("dateFrom")} /></Field>
               <Field label="Published to"><input type="date" className={inputCls} {...f("dateTo")} /></Field>
               <Field label="Geographic region"><input className={inputCls} placeholder="e.g. India, EU" {...f("region")} /></Field>
-              <Field label="Preferred sources"><input className={inputCls} placeholder="e.g. PubMed, who.int" {...f("preferred")} /></Field>
-              <Field label="Excluded sources"><input className={inputCls} placeholder="e.g. example.com" {...f("excluded")} /></Field>
-              <Field label="Source scope">
-                <select className={inputCls} {...f("sourceScope")}>{["Web + my documents", "Web only", "My documents only", "Peer-reviewed only"].map((x) => <option key={x}>{x}</option>)}</select>
-              </Field>
+              <Field label="Only these domains"><input className={inputCls} placeholder="e.g. who.int, nature.com" {...f("preferred")} /></Field>
+              <Field label="Excluded domains"><input className={inputCls} placeholder="e.g. example.com" {...f("excluded")} /></Field>
               <Field label="Academic level">
                 <select className={inputCls} {...f("level")}>{["Beginner", "Intermediate", "Advanced", "Expert"].map((x) => <option key={x}>{x}</option>)}</select>
               </Field>

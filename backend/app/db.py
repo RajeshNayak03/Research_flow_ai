@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, create_engine, event
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from . import config
@@ -52,13 +52,16 @@ class Document(Base):
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     filename: Mapped[str] = mapped_column(String)
-    kind: Mapped[str] = mapped_column(String)  # pdf | docx | txt
+    kind: Mapped[str] = mapped_column(String)  # pdf | docx | txt (uploads) | paper | web (source discovery)
     size: Mapped[int] = mapped_column(Integer)
     sha256: Mapped[str] = mapped_column(String, index=True)
     status: Mapped[str] = mapped_column(String, default="queued")  # queued|parsing|embedding|ready|failed
     error: Mapped[str] = mapped_column(Text, default="")
     pages: Mapped[int] = mapped_column(Integer, default=0)
     chunks: Mapped[int] = mapped_column(Integer, default=0)
+    # Provenance of a fetched paper or web result (None for uploads): provider, url, doi, authors, year, venue,
+    # is_preprint, peer_reviewed, license, full_text, query, retrieved_at, keys. See ai_engine/discovery.py.
+    source: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
@@ -82,6 +85,23 @@ class Message(Base):
     model: Mapped[str] = mapped_column(String, default="")
     provider: Mapped[str] = mapped_column(String, default="")  # cloud | local
     fallback: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ResearchRun(Base):
+    """A deep research job: planning -> awaiting_approval -> running -> completed | failed | cancelled."""
+    __tablename__ = "research_runs"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    question: Mapped[str] = mapped_column(Text)
+    document_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    options: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # mode, providers, source filters
+    status: Mapped[str] = mapped_column(String, default="planning")
+    plan: Mapped[list | None] = mapped_column(JSON, nullable=True)  # sub-questions; None until the planner answers
+    events: Mapped[list] = mapped_column(JSON, default=list)  # progress events of the current attempt, in order
+    result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
@@ -115,7 +135,19 @@ def init(url: str | None = None) -> None:
         conn.execute("PRAGMA foreign_keys=ON")
 
     Base.metadata.create_all(engine)
+    _add_missing_columns()
     SessionLocal.configure(bind=engine)
+
+
+def _add_missing_columns() -> None:
+    """create_all doesn't alter existing tables, so add new nullable columns to an older database file."""
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            have = {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name not in have and col.nullable:
+                    conn.execute(text(f'ALTER TABLE {table.name} ADD COLUMN "{col.name}" {col.type.compile(engine.dialect)}'))
 
 
 def get_db():

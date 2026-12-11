@@ -39,12 +39,11 @@ Project: `{id, name, description, created_at, allow_cloud_for_documents (default
 Document: `{id, project_id, filename, kind, size, status: queued|parsing|embedding|ready|failed, error, pages, chunks, created_at}`.
 
 ## Chat (quick and document modes)
-`POST /chat` `{project_id, message, mode: "quick"|"document"|"deep", document_ids?}` → SSE:
+`POST /chat` `{project_id, message, mode: "quick"|"document", document_ids?}` → SSE (deep research moved to `/research`, below):
 
 | Event | Data |
 |---|---|
 | `retrieval.completed` | `{passages: [passage]}` (quick/document) |
-| `research.progress` | deep mode only: ai_engine status events, e.g. `{type:"status", step, message}` (step: plan, retrieve, synthesize, verify, refine), `{type:"plan", subquestions}`, `{type:"evidence", count}`, `{type:"verification", supported, total}` |
 | `model.selected` | `{provider: cloud|local, model, fallback, fallback_reason}` |
 | `report.delta` | `{text}`. Grounded answers arrive as one checked delta; general answers stream token by token |
 | `job.completed` | `{message_id, answer, citations: [{n, ...passage}], model, provider, fallback, fallback_reason, status, claims, limitations}` |
@@ -61,6 +60,23 @@ Rules: the answer cites passages as `[n]`; markers that don't match a retrieved 
 hybrid retrieval (BM25 + dense + RRF + rerank) over the project's documents; quick mode with no documents answers from general
 knowledge, labelled as unsourced. Document or deep mode with no ready documents → 409.
 
+## Deep research runs (plan approval, cancel, resume)
+Runs are saved in the `research_runs` table, so they survive a reload, another browser and a server restart.
+
+| Method | Path | Result |
+|---|---|---|
+| POST | /research | `{project_id, question (8-4000 chars), document_ids?}` → 201 run in `planning`; the agent proposes sub-questions in the background. 409 if the project has no documents |
+| GET | /projects/{pid}/research | `{items: [run]}`, newest first |
+| GET | /research/{rid} | run |
+| POST | /research/{rid}/approve | `{subquestions: [string ≤300 chars], ≤8 items, may be empty}` → run in `running`. Allowed from `awaiting_approval`, `cancelled` and `failed` (runs the saved plan again); 409 otherwise |
+| POST | /research/{rid}/cancel | run in `cancelled`. The worker stops before its next step and its result is discarded |
+| GET | /research/{rid}/events | SSE. `research.progress` (id = event number) replays the saved agent events, then follows live ones: `{type:"status", step, message}` (step: wait, plan, retrieve, synthesize, verify, refine), `{type:"plan", subquestions}`, `{type:"search", query}`, `{type:"evidence", count}`, `{type:"verification", supported, total}`. `run.status` (the run) whenever the status changes; the stream ends once the run is not `planning`/`running`. Resumes from `?after=n` or `Last-Event-ID` |
+
+Run: `{id, project_id, question, document_ids, status: planning|awaiting_approval|running|completed|failed|cancelled, plan, result, error, created_at, event_count}`.
+`result` has the `job.completed` shape above, with `status` `completed`, `partial` or `insufficient_evidence`, plus `claims: [{text, verdict:
+supported|partial|contradicted|unsupported|unverified, reason, citations: [n]}]` and `limitations`. `error` explains a failure, a planner
+that gave no sub-questions, or a run interrupted by a restart (a running run goes back to `awaiting_approval` with its plan kept).
+
 `GET /projects/{pid}/messages` → saved conversation `{items: [{id, role, mode, content, citations, model, provider, fallback, created_at}]}`.
 
 ## Usage and health
@@ -76,3 +92,15 @@ reranking are always local. Every model attempt is written to the Usage table th
 - `backend/`: users, sessions, projects, uploads, authorization, SSE. Checks ownership before every `ai_engine` call.
 - `ai_engine/`: parsing, chunking, embeddings, Qdrant index, hybrid retrieval, cited answers, research agents (`docs/AI_ENGINE_INTERFACE.md`).
 - `llm_gateway/`: every LLM call, routing, fallback, usage (`docs/LLM_GATEWAY.md`).
+
+## Source discovery (Phase 3, CR-0016)
+- `POST /research` also takes `mode` (`"deep"` default, or `"academic"`), `providers` (any of `openalex`, `crossref`,
+  `arxiv`, `semantic_scholar`, `web`) and `filters` `{year_from?, year_to?, include_preprints (true), peer_reviewed_only (false),
+  domains: [], exclude_domains: []}` (domains like `nature.com`; 422 otherwise). Academic mode defaults to the four paper
+  APIs and never uses `web`. Deep mode searches only uploads unless `providers` is given. With providers chosen, a project
+  needs no uploads (otherwise 409). The run echoes them in `options`.
+- During the run each query is searched on the chosen providers; new results are saved as documents with `kind` `paper` or
+  `web` and a `source` object `{provider, url, doi, authors, year, venue, is_preprint, peer_reviewed, license, pdf_url,
+  citations, full_text, query, retrieved_at, keys}` (uploads have `source: null`). Their page text, citations and delete work
+  like uploads. Extra `research.progress` events: `{type:"status", step:"discover", message}` and
+  `{type:"sources", query, added, titles, counts: {provider: n}, errors: {provider: message}}`.

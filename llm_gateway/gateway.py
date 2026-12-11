@@ -63,7 +63,7 @@ def _kwargs(t: Target, json_mode: bool, max_tokens: int | None) -> dict:
         # LiteLLM retries 429/5xx/timeouts with backoff before we fall back to local
         kw |= {"api_key": config.GEMINI_API_KEY, "num_retries": config.CLOUD_RETRIES}
     else:
-        kw["api_base"] = config.OLLAMA_BASE
+        kw |= {"api_base": config.OLLAMA_BASE, "num_ctx": config.LOCAL_NUM_CTX}
     if json_mode:
         kw["response_format"] = {"type": "json_object"}
     if max_tokens:
@@ -78,7 +78,7 @@ def _reason(t: Target, e: Exception) -> str:
         if isinstance(e, litellm.Timeout):
             return "Gemini timed out"
         return f"Gemini unavailable ({type(e).__name__})"
-    return f"Local model not reachable ({type(e).__name__}); is Ollama running and the model pulled?"
+    return f"Local model failed ({type(e).__name__}: {str(e)[:120]}); is Ollama running and the model pulled?"
 
 
 def _usage(resp) -> dict:

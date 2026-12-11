@@ -1,5 +1,6 @@
-"""LangGraph research workflow: plan -> retrieve -> synthesize -> verify -> (bounded loop) -> report."""
+"""LangGraph research workflow: plan -> discover -> retrieve -> synthesize -> verify -> (bounded loop) -> report."""
 import json
+import re
 from typing import Callable, TypedDict
 
 from langgraph.graph import END, StateGraph
@@ -8,6 +9,7 @@ from .. import config
 from ..llm import complete
 from ..rag.answer import generate, relevant
 from ..rag.citations import claims as split_claims, label
+from ..rag.rewrite import rewrite_query
 from ..retrieval.hybrid import hybrid_search
 from .verify import verify_claims
 
@@ -21,9 +23,19 @@ Write up to 2 new search queries that could find evidence for them.
 Return JSON: {{"queries": ["..."]}}"""
 
 
+_EID = re.compile(r"\[?\bE\d+(?:\s*,\s*E\d+)*\]?")
+_DRAFT = {"answered": "Draft answer written", "uncited": "The model's draft had no valid citations",
+          "insufficient_evidence": "The model judged the evidence insufficient"}
+
+
+class Cancelled(Exception):
+    """Raised between steps once the caller sets the cancel event."""
+
+
 class State(TypedDict, total=False):
     project_id: str
     question: str
+    subquestions: list[str] | None  # approved plan; None = let the planner propose one
     doc_ids: list[str] | None
     allow_cloud: bool
     max_loops: int
@@ -32,6 +44,7 @@ class State(TypedDict, total=False):
     passages: dict  # chunk id -> passage, accumulated across loops
     result: dict
     claims: list[dict]
+    kept: bool  # synthesize kept the previous answer, so its claims stand
 
 
 def _json_list(text: str, key: str) -> list[str]:
@@ -41,22 +54,57 @@ def _json_list(text: str, key: str) -> list[str]:
         return []
 
 
-def build_graph(store, reranker, emit: Callable[[dict], None]):
+def propose_plan(question: str) -> list[str]:
+    """2 to 4 sub-questions. Only the question goes to the model, so the cloud model may be used."""
+    try:
+        text, _ = complete([{"role": "user", "content": _PLAN.format(q=question)}], purpose="plan", json_mode=True)
+        return _json_list(text, "subquestions")[:4]
+    except Exception:
+        return []
+
+
+def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None,
+                discover: Callable[[str], dict] | None = None):
+    def check():
+        # shortcut: cancel lands between steps; a model call already running finishes first.
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+
     def plan(s: State):
-        emit({"type": "status", "step": "plan", "message": "Planning sub-questions"})
-        try:
-            text, _ = complete([{"role": "user", "content": _PLAN.format(q=s["question"])}],
-                               purpose="plan", json_mode=True)
-            subs = _json_list(text, "subquestions")[:4]
-        except Exception:
-            subs = []
+        check()
+        subs = s.get("subquestions")
+        if subs is None:
+            emit({"type": "status", "step": "plan", "message": "Planning sub-questions"})
+            subs = propose_plan(s["question"])
         emit({"type": "plan", "subquestions": subs})
         return {"queries": [s["question"], *subs], "loops": 0, "passages": {}}
 
+    def find_sources(s: State):
+        """Source-discovery tool: fetch papers/web results for each query into the project (when enabled)."""
+        check()
+        if discover is None:
+            return {}
+        emit({"type": "status", "step": "discover", "message": "Searching papers and the web"})
+        new: list[str] = []
+        for q in s["queries"]:
+            check()
+            found = discover(q)
+            new += found["doc_ids"]
+            failed = f" ({', '.join(found['errors'])} unavailable)" if found["errors"] else ""
+            emit({"type": "sources", "query": q, "added": len(found["doc_ids"]), "titles": found["titles"][:5],
+                  "counts": found["counts"], "errors": found["errors"]})
+            emit({"type": "status", "step": "discover",
+                  "message": f"Added {len(found['doc_ids'])} new source(s) for \"{q[:80]}\"{failed}"})
+        # A run limited to chosen documents still searches the sources it just fetched.
+        return {"doc_ids": [*s["doc_ids"], *new]} if s.get("doc_ids") else {}
+
     def retrieve(s: State):
+        check()
         emit({"type": "status", "step": "retrieve", "message": f"Searching {len(s['queries'])} queries"})
         found = dict(s["passages"])
         for q in s["queries"]:
+            check()
+            emit({"type": "search", "query": q})
             for p in relevant(hybrid_search(store, reranker, s["project_id"], [q], doc_ids=s.get("doc_ids"))):
                 if p["id"] not in found or p["score"] > found[p["id"]]["score"]:
                     found[p["id"]] = p
@@ -64,13 +112,23 @@ def build_graph(store, reranker, emit: Callable[[dict], None]):
         return {"passages": found}
 
     def synthesize(s: State):
+        check()
         emit({"type": "status", "step": "synthesize", "message": "Writing a cited answer"})
         # shortcut: reranker scores from different sub-queries are compared directly; good enough
         # to pick the top passages, revisit if evaluation shows sub-questions being starved.
         top = sorted(s["passages"].values(), key=lambda p: p["score"], reverse=True)[:MAX_EVIDENCE]
-        return {"result": generate(s["question"], label(top), s.get("allow_cloud", False))}
+        new = generate(s["question"], label(top), s.get("allow_cloud", False))
+        emit({"type": "status", "step": "synthesize", "message": _DRAFT[new["status"]]})
+        if new["status"] != "answered" and s.get("result", {}).get("status") == "answered":
+            # A later loop must not throw away an earlier cited answer and its checked claims.
+            emit({"type": "status", "step": "synthesize", "message": "Kept the earlier cited answer"})
+            return {"kept": True}
+        return {"result": new, "kept": False}
 
     def verify(s: State):
+        check()
+        if s.get("kept"):
+            return {}
         emit({"type": "status", "step": "verify", "message": "Checking each claim against its citation"})
         r = s["result"]
         if r["status"] != "answered":
@@ -82,13 +140,18 @@ def build_graph(store, reranker, emit: Callable[[dict], None]):
         return {"claims": checked}
 
     def refine(s: State):
-        weak = [c["text"] for c in s["claims"] if c["verdict"] in ("unsupported", "unverified")]
+        check()
+        # [E#] labels mean nothing to a search provider, so they are stripped from claims and queries.
+        weak = [_EID.sub("", c["text"]).strip() for c in s["claims"] if c["verdict"] in ("unsupported", "unverified")]
+        if not weak:  # no answer at all: rephrase the question rather than ask for queries about nothing
+            emit({"type": "status", "step": "refine", "message": "No answer yet; searching with rephrased questions"})
+            return {"queries": rewrite_query(s["question"])[1:] or [s["question"]], "loops": s["loops"] + 1}
         emit({"type": "status", "step": "refine", "message": f"Looking for evidence for {len(weak)} weak claims"})
         try:
             text, _ = complete([{"role": "user", "content": _REFINE.format(claims="\n".join(weak))}],
                                purpose="rewrite", json_mode=True, private=True,
                                allow_cloud=s.get("allow_cloud", False))
-            queries = _json_list(text, "queries")[:2]
+            queries = [q for q in (_EID.sub("", q).strip() for q in _json_list(text, "queries")[:2]) if q]
         except Exception:
             queries = []
         return {"queries": queries or weak[:2], "loops": s["loops"] + 1}
@@ -101,15 +164,16 @@ def build_graph(store, reranker, emit: Callable[[dict], None]):
         return END
 
     g = StateGraph(State)
-    for name, fn in [("plan", plan), ("retrieve", retrieve), ("synthesize", synthesize),
+    for name, fn in [("plan", plan), ("discover", find_sources), ("retrieve", retrieve), ("synthesize", synthesize),
                      ("verify", verify), ("refine", refine)]:
         g.add_node(name, fn)
     g.set_entry_point("plan")
-    g.add_edge("plan", "retrieve")
+    g.add_edge("plan", "discover")
+    g.add_edge("discover", "retrieve")
     g.add_edge("retrieve", "synthesize")
     g.add_edge("synthesize", "verify")
     g.add_conditional_edges("verify", route, {"refine": "refine", END: END})
-    g.add_edge("refine", "retrieve")
+    g.add_edge("refine", "discover")
     return g.compile()
 
 
@@ -133,7 +197,8 @@ def report(state: State) -> dict:
         "citations": [c for c in r["citations"] if c["evidence_id"] in used],
         "limitations": [f"Removed, could not be verified ({c['reason']}): {c['text']}" for c in dropped]
         + [f"Not independently verified: {c['text']}" for c in unverified]
-        + (["No passage in this project's sources answered the question."] if status == "insufficient_evidence" else []),
+        + (["The model's answer cited none of the passages, so it was not used."] if r["status"] == "uncited"
+           else ["No passage in the searched sources answered the question."] if status == "insufficient_evidence" else []),
         "loops": state.get("loops", 0),
         "model": r.get("model"),
     }

@@ -14,6 +14,8 @@ This folder stores every change made to the project: planning documents, decisio
 | `2026-12-10_03_proposed-phase-plan.md` | CR-0003: proposed 4-phase plan (3 split into 3A/3B) |
 | `2026-12-10_05_phase1-frontend.md` | CR-0005: Phase 1 frontend — what was built, decisions, dependencies, tests, limitations |
 | `2026-12-10_10_llm-gateway.md` | CR-0010: model gateway (Gemini + local Qwen) and academic/web API clients |
+| `2026-12-10_15_research-workflow.md` | CR-0015: deep research plan approval, Cancel, saved runs, live steps |
+| `2026-12-10_16_source-discovery.md` | CR-0016: paper and web source discovery, Academic mode, source filters |
 | `screenshots/` | Screenshots of the Phase 1 interface taken from automated browser checks |
 
 ## Conventions

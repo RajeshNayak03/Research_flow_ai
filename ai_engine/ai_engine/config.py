@@ -17,3 +17,8 @@ FINAL_K = int(os.getenv("RF_FINAL_K", "8"))
 RRF_K = int(os.getenv("RF_RRF_K", "60"))
 # Reranker logit below which a passage is treated as irrelevant (bge-reranker outputs raw logits).
 MIN_RERANK_SCORE = float(os.getenv("RF_MIN_RERANK_SCORE", "-2.0"))
+
+# Source discovery (papers and web) during research runs
+DISCOVER_PER_PROVIDER = int(os.getenv("RF_DISCOVER_PER_PROVIDER", "5"))  # results asked from each provider per query
+DISCOVER_NEW_PER_QUERY = int(os.getenv("RF_DISCOVER_NEW_PER_QUERY", "4"))  # new sources ingested per query
+FULLTEXT_PER_RUN = int(os.getenv("RF_FULLTEXT_PER_RUN", "3"))  # open-access PDFs downloaded per run

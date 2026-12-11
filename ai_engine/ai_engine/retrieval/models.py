@@ -39,4 +39,11 @@ class BGEReranker:
     def score(self, query: str, passages: list[str]) -> list[float]:
         if not passages:
             return []
-        return _reranker().predict([(query, p) for p in passages], batch_size=16).tolist()
+        m = _reranker()
+        # Raw logits: newer sentence-transformers apply a sigmoid by default, which saturates at 1.0 in fp16 and
+        # breaks both the ranking ties and MIN_RERANK_SCORE (a logit threshold). The kwarg was renamed in v4.
+        import inspect
+
+        import torch
+        kw = {k: torch.nn.Identity() for k in ("activation_fn", "activation_fct") if k in inspect.signature(m.predict).parameters}
+        return m.predict([(query, p) for p in passages], batch_size=16, **kw).tolist()

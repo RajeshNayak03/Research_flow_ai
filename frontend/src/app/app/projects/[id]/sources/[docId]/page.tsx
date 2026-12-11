@@ -97,7 +97,17 @@ function Viewer() {
           <p className="mt-1 text-sm text-ink-2">{doc.pageCount} pages · {doc.sizeKb} KB</p>
           <p className="text-sm text-muted">{doc.venue} · added {doc.addedAt}</p>
           <div className="mt-2 flex flex-wrap gap-1.5"><Badge>{doc.kind.toUpperCase()}</Badge><Badge>{doc.sourceType}</Badge><DocStatus status={doc.status} /></div>
-          {doc.doi && <p className="mt-2 font-mono text-xs text-muted">doi:{doc.doi} (sample)</p>}
+          {doc.source ? (
+            <div className="mt-3 space-y-1 text-xs text-muted">
+              {doc.authors.length > 0 && <p>{doc.authors.slice(0, 6).join(", ")}{doc.authors.length > 6 && " et al."}</p>}
+              {(doc.doi || doc.url) && (
+                <a href={doc.doi ? `https://doi.org/${doc.doi}` : doc.url} target="_blank" rel="noopener noreferrer nofollow"
+                  className="inline-flex items-center gap-1 break-all font-mono text-primary underline">{doc.doi ? `doi:${doc.doi}` : doc.url}</a>
+              )}
+              <p>Found for “{doc.source.query}” · retrieved {new Date(doc.source.retrieved_at).toLocaleString()}{doc.source.license && ` · licence ${doc.source.license}`}</p>
+              <p>Text from the source is shown as found and treated as untrusted data.</p>
+            </div>
+          ) : doc.doi && <p className="mt-2 font-mono text-xs text-muted">doi:{doc.doi} (sample)</p>}
         </Card>
         <Card className="p-4">
           <label htmlFor="notes" className="text-sm font-medium">Notes</label>

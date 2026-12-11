@@ -285,6 +285,7 @@ async def chat(body: ChatIn, user: User = Depends(current_user), db: DB = Depend
     has_docs = db.query(Document).filter_by(project_id=p.id, status="ready").first() is not None
     if body.mode == "document" and not has_docs:
         raise HTTPException(409, "This project has no processed documents yet. Upload a file first.")
+    history = [{"role": m.role, "content": m.content, "cited": bool(m.citations)} for m in _memory(db, p.id)]
     db.add(Message(project_id=p.id, role="user", mode=body.mode, content=body.message)); db.commit()
     allow_cloud = p.allow_cloud_for_documents
 
@@ -298,10 +299,10 @@ async def chat(body: ChatIn, user: User = Depends(current_user), db: DB = Depend
 
         try:
             if has_docs:
-                async for chunk in _grounded(p.id, body, allow_cloud, ev):
+                async for chunk in _grounded(p.id, body, allow_cloud, ev, history):
                     yield chunk
             else:
-                async for chunk in _general(user.id, p.id, body, ev):
+                async for chunk in _general(user.id, p.id, body, ev, history):
                     yield chunk
         except llm.ModelUnavailable as e:
             yield ev("job.failed", {"error": f"No model available: {e}"})
@@ -311,11 +312,15 @@ async def chat(body: ChatIn, user: User = Depends(current_user), db: DB = Depend
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache, no-transform"})
 
 
-async def _grounded(pid, body, allow_cloud, ev):
-    """Quick/document mode over the project's documents: ai_engine retrieves, answers and checks citations."""
-    stream = ai_engine.answer_stream(pid, body.message, allow_cloud=allow_cloud, doc_ids=body.document_ids)
+async def _grounded(pid, body, allow_cloud, ev, history):
+    """Quick/document mode over the project's documents: ai_engine retrieves, answers and checks citations.
+    A follow-up is first turned into a standalone question from the project's recent turns."""
+    stream = ai_engine.answer_stream(pid, body.message, allow_cloud=allow_cloud, doc_ids=body.document_ids,
+                                     history=[{"role": h["role"], "content": h["content"]} for h in history])
     async for e in iterate_in_threadpool(stream):
-        if e["type"] == "evidence":
+        if e["type"] == "standalone":
+            yield ev("query.rewritten", {"question": e["question"]})
+        elif e["type"] == "evidence":
             yield ev("retrieval.completed", {"passages": [rag.passage(x) for x in e["items"]]})
         elif e["type"] == "model" and e.get("provider"):
             yield ev("model.selected", {k: e.get(k) or "" for k in ("provider", "model", "fallback_reason")} | {"fallback": bool(e.get("fallback"))})
@@ -324,15 +329,19 @@ async def _grounded(pid, body, allow_cloud, ev):
             if e["status"] == "insufficient_evidence":
                 text = "I couldn't find passages in your documents that answer this question."
             yield ev("report.delta", {"text": text})
-            yield ev("job.completed", _save(pid, body.mode, text, cites, e.get("model"), e["status"]))
+            yield ev("job.completed", _save(pid, body.mode, text, cites, e.get("model"), e["status"],
+                                            standalone=e.get("standalone")))
 
 
-async def _general(user_id, pid, body, ev):
-    """Quick mode with no documents: general knowledge, clearly labelled as unsourced."""
+async def _general(user_id, pid, body, ev, history):
+    """Quick mode with no documents: general knowledge, clearly labelled as unsourced. Earlier turns go along as
+    conversation; if any of them was answered from documents, the call is private (local model only)."""
     yield ev("retrieval.completed", {"passages": []})
     meta, parts = None, []
-    messages = [{"role": "system", "content": rag.SYSTEM_NO_SOURCES}, {"role": "user", "content": body.message}]
-    async for item in llm.stream_chat(user_id, messages, private=False, allow_cloud=False):
+    messages = [{"role": "system", "content": rag.SYSTEM_NO_SOURCES},
+                *({"role": h["role"], "content": h["content"]} for h in history),
+                {"role": "user", "content": body.message}]
+    async for item in llm.stream_chat(user_id, messages, private=any(h["cited"] for h in history), allow_cloud=False):
         if item["type"] == "model":
             meta = item
             yield ev("model.selected", item)
@@ -352,6 +361,42 @@ def _save(pid, mode, answer, cites, meta, status, claims=None, limitations=None,
         return {"message_id": m.id, "answer": answer, "citations": cites, "model": m.model, "provider": m.provider,
                 "fallback": m.fallback, "fallback_reason": meta.get("fallback_reason") or "", "status": status,
                 "claims": claims or [], "limitations": limitations or [], **extra}
+
+
+# ---------- conversation memory (workflow §4, §11 Memory) ----------
+MEMORY_MESSAGES = 6  # the last three question-answer turns of the same project
+
+
+def _memory(db: DB, pid: str) -> list[Message]:
+    """Turns used to resolve follow-ups: this project's latest messages that the user hasn't removed, oldest first."""
+    ms = db.query(Message).filter(Message.project_id == pid, or_(Message.in_memory.is_(None), Message.in_memory.is_(True))) \
+        .order_by(Message.created_at.desc()).limit(MEMORY_MESSAGES).all()
+    return ms[::-1]
+
+
+@api.get("/projects/{pid}/memory")
+def get_memory(pid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    own_project(db, user, pid)
+    return {"items": [{"id": m.id, "role": m.role, "content": m.content, "created_at": m.created_at} for m in _memory(db, pid)],
+            "limit": MEMORY_MESSAGES}
+
+
+@api.delete("/projects/{pid}/memory", status_code=204)
+def clear_memory(pid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """Forget every turn so far: later follow-ups start fresh. The messages stay in the project's history."""
+    own_project(db, user, pid)
+    db.query(Message).filter_by(project_id=pid).update({"in_memory": False})
+    db.commit()
+
+
+@api.delete("/projects/{pid}/memory/{mid}", status_code=204)
+def forget_message(pid: str, mid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    own_project(db, user, pid)
+    m = db.get(Message, mid)
+    if not m or m.project_id != pid:
+        raise HTTPException(404, "Message not found")
+    m.in_memory = False
+    db.commit()
 
 
 # ---------- deep research runs: plan approval, cancel, resume ----------

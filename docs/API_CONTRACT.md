@@ -65,6 +65,9 @@ Runs are saved in the `research_runs` table, so they survive a reload, another b
 
 | Method | Path | Result |
 |---|---|---|
+| GET | /projects/{pid}/memory | `{items: [{id, role, content, created_at}], limit}`: the last messages (6) used to turn a follow-up into a standalone question. `/chat` then emits `query.rewritten {question}` and `job.completed.standalone`. The rewrite goes to the local model, because earlier answers quote documents |
+| DELETE | /projects/{pid}/memory | Forget all turns so far (the messages stay in `/messages`) → 204 |
+| DELETE | /projects/{pid}/memory/{mid} | Forget one message → 204 |
 | POST | /research | `{project_id, question (8-4000 chars), document_ids?}` → 201 run in `planning`; the agent proposes sub-questions in the background. 409 if the project has no documents |
 | GET | /projects/{pid}/research | `{items: [run]}`, newest first |
 | GET | /research/{rid} | run |

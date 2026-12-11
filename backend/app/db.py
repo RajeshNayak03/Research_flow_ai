@@ -88,6 +88,8 @@ class Message(Base):
     model: Mapped[str] = mapped_column(String, default="")
     provider: Mapped[str] = mapped_column(String, default="")  # cloud | local
     fallback: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Conversation memory (workflow §11): False once the user removes the turn from memory. None (older rows) = in memory.
+    in_memory: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 

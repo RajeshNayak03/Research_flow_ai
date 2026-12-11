@@ -322,3 +322,38 @@ def test_old_database_gets_new_columns(tmp_path):
 
 def test_claims_use_the_answers_citation_numbers():
     assert rag.number_claim("Both discuss it [E3, E1].", {"E1": 2, "E3": 1}) == "Both discuss it [1][2]."
+
+
+def test_follow_up_uses_project_memory_which_can_be_cleared(client, fake):
+    signup(client)
+    pid = project(client)
+    upload(client, pid)
+    client.post("/api/v1/chat", json={"project_id": pid, "message": ASK, "mode": "document"})
+    mem = client.get(f"/api/v1/projects/{pid}/memory").json()["items"]
+    assert [m["role"] for m in mem] == ["user", "assistant"] and mem[0]["content"] == ASK
+
+    fake.model.standalone = "What do transformers use self attention for?"
+    r = client.post("/api/v1/chat", json={"project_id": pid, "message": "what is it used for?", "mode": "document"})
+    ev = dict(events(r.text))
+    assert ev["query.rewritten"]["question"] == fake.model.standalone
+    assert ev["job.completed"]["standalone"] == fake.model.standalone
+    assert next(c for c in fake.model.calls if "prompt" in c)["route"] == ["local"]  # memory holds document text
+
+    client.delete(f"/api/v1/projects/{pid}/memory/{mem[0]['id']}")
+    assert mem[0]["id"] not in [m["id"] for m in client.get(f"/api/v1/projects/{pid}/memory").json()["items"]]
+    client.delete(f"/api/v1/projects/{pid}/memory")
+    assert client.get(f"/api/v1/projects/{pid}/memory").json()["items"] == []
+    n = len(fake.model.calls)
+    client.post("/api/v1/chat", json={"project_id": pid, "message": ASK, "mode": "document"})
+    assert not any("prompt" in c for c in fake.model.calls[n:])  # nothing remembered, so no rewrite
+    assert len(client.get(f"/api/v1/projects/{pid}/messages").json()["items"]) == 6  # history itself is kept
+    assert client.get(f"/api/v1/projects/{pid}/memory").status_code == 200
+
+
+def test_memory_is_per_user(client):
+    signup(client)
+    pid = project(client)
+    client.post("/api/v1/auth/logout")
+    signup(client, "b@x.com")
+    assert client.get(f"/api/v1/projects/{pid}/memory").status_code == 404
+    assert client.delete(f"/api/v1/projects/{pid}/memory").status_code == 404

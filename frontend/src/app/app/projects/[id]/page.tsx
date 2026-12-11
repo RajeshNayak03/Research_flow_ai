@@ -2,10 +2,10 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileText, Plus, ScrollText } from "lucide-react";
-import { Badge, ButtonLink, Card, PageHeader, Skeleton, StateView } from "@/components/ui";
+import { FileText, Plus, ScrollText, X } from "lucide-react";
+import { Badge, Button, ButtonLink, Card, PageHeader, Skeleton, StateView } from "@/components/ui";
 import { DocStatus } from "@/components/DocStatus";
-import { getDocuments, getProject, getRuns, setAllowCloud } from "@/lib/api";
+import { clearMemory, forgetTurn, getDocuments, getMemory, getProject, getRuns, setAllowCloud } from "@/lib/api";
 import type { ModeId } from "@/lib/mock-data";
 import { modeById } from "@/lib/modes";
 import { useApp } from "@/lib/store";
@@ -23,6 +23,8 @@ export default function ProjectPage() {
   const serverRuns = (runs.data ?? []).map((r) => ({ id: r.id, question: r.question, mode: (r.options?.mode === "fact_check" ? "factcheck" : r.options?.mode ?? "deep") as ModeId, createdAt: r.created_at, status: r.status.replace("_", " ") }));
   const sessions = [...serverRuns, ...allSessions.filter((x) => x.projectId === id && !serverRuns.some((r) => r.id === x.id))]; // filter outside the selector: a new array per call loops in zustand v5
   const docs = useQuery({ queryKey: ["documents", id], queryFn: () => getDocuments(id) });
+  const memory = useQuery({ queryKey: ["memory", id], queryFn: () => getMemory(id) });
+  const forget = async (fn: () => Promise<void>) => { await fn(); qc.invalidateQueries({ queryKey: ["memory", id] }); };
   if (isLoading) return <Skeleton className="h-64" />;
   if (!project) return <StateView state="denied" action={<ButtonLink href="/app/projects" variant="secondary">All projects</ButtonLink>} />;
   const reports = (runs.data ?? []).filter((r) => r.status === "completed");
@@ -63,6 +65,24 @@ export default function ProjectPage() {
                 <span className="mt-1 block text-xs text-muted">Off: answers from your documents use the local model on your computer (slower, private).
                   On: Gemini may be used. On the free tier Google may use what you send to improve its products, and people may review it.</span></span>
             </label>
+          </Card>
+          <Card className="mb-6 p-0">
+            <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
+              <h2 className="font-semibold">Conversation memory</h2>
+              {(memory.data?.items.length ?? 0) > 0 && <Button variant="ghost" onClick={() => forget(() => clearMemory(id))}>Clear all</Button>}
+            </div>
+            <p className="px-4 pt-3 text-xs text-muted">Follow-up questions in this project are understood using these last {memory.data?.limit ?? 6} messages. They stay in this project and, when they quote your documents, go only to the local model. Removing one doesn&apos;t delete it from the history.</p>
+            {(memory.data?.items.length ?? 0) === 0 ? <p className="p-4 text-sm text-muted">Nothing remembered yet.</p> : (
+              <ul className="divide-y divide-line">
+                {memory.data!.items.map((m) => (
+                  <li key={m.id} className="flex items-start gap-2 px-4 py-2 text-sm">
+                    <Badge className="shrink-0">{m.role === "user" ? "You" : "Answer"}</Badge>
+                    <span className="line-clamp-2 min-w-0 flex-1">{m.content}</span>
+                    <button onClick={() => forget(() => forgetTurn(id, m.id))} className="grid size-8 shrink-0 place-items-center rounded-lg text-muted hover:bg-surface-2" aria-label="Remove from memory"><X className="size-4" /></button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </Card>
           <h2 className="mb-3 font-semibold">Sources</h2>
           <Card className="p-0"><ul className="divide-y divide-line">

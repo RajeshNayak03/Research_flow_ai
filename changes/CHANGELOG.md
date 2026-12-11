@@ -4,6 +4,15 @@ Newest first. Every change to the project folder or repository is listed here.
 
 ## 2026-12-11
 
+### CR-0018 — Evaluation benchmark with measured results
+
+66-question benchmark (up from 14) comparing BM25, dense, hybrid and hybrid+rerank on Recall@5, MRR, latency and faithfulness, run on the owner's laptop. Hybrid+rerank: Recall@5 0.977, MRR 0.955. Results are in `ai_engine/README.md`. Record: `2026-12-11_18_evaluation-benchmark.md`. Decision D-50.
+
+| Action | From | To |
+|---|---|---|
+| Added | — | 10 corpus notes, `ai_engine/ai_engine/evaluation/results/`, `changes/2026-12-11_18_evaluation-benchmark.md` |
+| Updated | `evaluation/run_eval.py`, `dataset.jsonl`, `tests/test_evaluation.py`, `ai_engine/README.md`, `README.md` | see the record |
+
 ### CR-0017 — Evidence checks and report export
 
 Contradiction detection in deep research, fact-check mode (supported / contradicted / mixed / insufficient with evidence), a real paper comparison table on the Literature review screen, and report export from completed runs to PDF, Word, Markdown, HTML, BibTeX and RIS with APA or IEEE references. Record: `2026-12-11_17_evidence-and-reports.md`. Decisions D-46 to D-49.

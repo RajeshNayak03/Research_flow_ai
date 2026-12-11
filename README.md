@@ -31,6 +31,10 @@ Research_flow_ai/   (local folder: research_/)
 
 Later phases add `backend/`, `ai_engine/`, `ingestion/`, `workers/`, `evaluation/`, `infrastructure/` and `tests/` when approved (layout from `docs/PROJECT_OVERVIEW.md` §25).
 
+## Evaluation
+
+Measured on 66 questions (RTX 3050 laptop, 2026-12-11). Hybrid + BGE reranker reaches Recall@5 0.977 and MRR 0.955, against MRR 0.873 for BM25 and 0.905 for dense alone. Faithfulness is 0.87 to 0.90 for all methods. Full table, set-up and limits: [`ai_engine/README.md`](ai_engine/README.md#evaluation-results-measured-2026-12-11).
+
 ## Run the backend
 
 See `backend/README.md` (Python 3.11+, Ollama for local models; no Docker needed).

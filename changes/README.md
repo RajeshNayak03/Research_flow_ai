@@ -17,6 +17,7 @@ This folder stores every change made to the project: planning documents, decisio
 | `2026-12-10_15_research-workflow.md` | CR-0015: deep research plan approval, Cancel, saved runs, live steps |
 | `2026-12-10_16_source-discovery.md` | CR-0016: paper and web source discovery, Academic mode, source filters |
 | `2026-12-11_17_evidence-and-reports.md` | CR-0017: contradictions, fact check, comparison table, report export |
+| `2026-12-11_18_evaluation-benchmark.md` | CR-0018: 66-question retrieval benchmark and measured results |
 | `screenshots/` | Screenshots of the Phase 1 interface taken from automated browser checks |
 
 ## Conventions

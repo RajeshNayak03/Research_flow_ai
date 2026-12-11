@@ -1,0 +1,36 @@
+{
+  "k": 5,
+  "questions": 66,
+  "chunks": 53,
+  "chunk_words": 60,
+  "embed_model": "BAAI/bge-m3",
+  "rerank_model": "BAAI/bge-reranker-v2-m3",
+  "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+  "date": "2026-12-11",
+  "results": {
+    "bm25": {
+      "recall@k": 0.955,
+      "mrr": 0.873,
+      "latency_ms_mean": 0.297,
+      "latency_ms_p50": 0.3
+    },
+    "dense": {
+      "recall@k": 0.955,
+      "mrr": 0.905,
+      "latency_ms_mean": 19.288,
+      "latency_ms_p50": 17.9
+    },
+    "hybrid": {
+      "recall@k": 0.955,
+      "mrr": 0.939,
+      "latency_ms_mean": 19.483,
+      "latency_ms_p50": 17.7
+    },
+    "hybrid+rerank": {
+      "recall@k": 0.977,
+      "mrr": 0.955,
+      "latency_ms_mean": 129.285,
+      "latency_ms_p50": 127.7
+    }
+  }
+}

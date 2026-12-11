@@ -49,11 +49,13 @@ def _items(passages: list[dict]) -> str:
     return "\n\n".join(f"[{p['evidence_id']}] ({p['title']}, p. {p['page']})\n{p['text']}" for p in passages)
 
 
-def _ask(prompt: str, purpose: str, allow_cloud: bool) -> dict:
+def _ask(prompt: str, purpose: str, allow_cloud: bool, meta: dict | None = None) -> dict:
     """One JSON call with private=True (passages may come from uploads). {} when the model fails."""
     try:
-        text, _ = complete([{"role": "user", "content": prompt}], purpose=purpose, json_mode=True,
-                           private=True, allow_cloud=allow_cloud)
+        text, got = complete([{"role": "user", "content": prompt}], purpose=purpose, json_mode=True,
+                             private=True, allow_cloud=allow_cloud)
+        if meta is not None:
+            meta.update(got or {})  # which model answered, for the report
         out = json.loads(text)
         return out if isinstance(out, dict) else {}
     except Exception:
@@ -92,7 +94,8 @@ def fact_check(claim: str, evidence: list[dict], allow_cloud: bool = False) -> d
     A passage only counts as support if every number in the claim appears in it."""
     if not evidence:
         return {"verdict": "insufficient", "evidence": []}
-    raw = _ask(_FACT.format(note=DATA_NOTE, claim=claim, items=_items(evidence)), "verify", allow_cloud)
+    meta: dict = {}
+    raw = _ask(_FACT.format(note=DATA_NOTE, claim=claim, items=_items(evidence)), "verify", allow_cloud, meta)
     got = {l.get("evidence_id"): l for l in raw.get("labels", []) if isinstance(l, dict)} \
         if isinstance(raw.get("labels"), list) else {}
     labels = []
@@ -108,7 +111,7 @@ def fact_check(claim: str, evidence: list[dict], allow_cloud: bool = False) -> d
         verdict = "insufficient"
         for l in labels:
             l["rationale"] = "verifier unavailable"
-    return {"verdict": verdict, "evidence": labels, "verifier_failed": not got}
+    return {"verdict": verdict, "evidence": labels, "verifier_failed": not got, "model": meta or None}
 
 
 def extract_paper(title: str, evidence: list[dict], allow_cloud: bool = False) -> dict:

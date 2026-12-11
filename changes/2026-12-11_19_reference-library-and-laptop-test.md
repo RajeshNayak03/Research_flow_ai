@@ -1,6 +1,6 @@
 # CR-0019 — Real citation manager and laptop test of evidence and reports
 
-**Date:** 2026-12-11 · **Type:** feature + verification (Phase 3, workstream 3 follow-up) · **Status:** in progress · **Branch:** `claude/project-thread-rj332u`
+**Date:** 2026-12-11 · **Type:** feature + verification (Phase 3, workstream 3 follow-up) · **Status:** in review · **Branch:** `claude/project-thread-rj332u`
 **Inputs:** owner asked to finish Phase 3; `docs/ResearchFlow_AI_WORKFLOW.md` Appendix A §5.9, Appendix B §9 (`/projects/{pid}/references`, `/references/export`).
 
 ## What changed
@@ -8,13 +8,24 @@
 | Area | Change | Files |
 |---|---|---|
 | Reference library API | Every processed source of a project as an APA 7 or IEEE reference from its real metadata, with missing fields, number of completed runs citing it, and possible duplicates (same DOI or normalized title); whole-library BibTeX/RIS export | `backend/app/main.py`, `backend/app/export.py` (`reference` works without a page; `missing`) |
+| Fixes from the laptop run | Fact-check results record the model that judged them (reports said "unknown model"); a report lists each source once and later passages say "See [1], p. 6" instead of repeating the reference; BibTeX `url`/`doi` no longer escape `_` (broke links); no doubled period after titles ending in "..." ; methodology says "sources already in this project" instead of "documents" | `agents/evidence.py`, `engine.py`, `backend/app/export.py` |
 | Citation manager screen | Sample data replaced: project picker, style, search, copy, BibTeX/RIS download, metadata gaps, "cited in n reports", duplicate warning, link to the source. Literature review and Citation manager move out of "Preview modules" | `frontend/src/app/app/citations/page.tsx`, `lib/api.ts`, `components/Shell.tsx` |
 
 ## Tests (actual results)
 
 - Container: backend **25 passed** (new reference-library test: APA/IEEE text, missing fields for an upload, duplicate of a fetched paper, BibTeX/RIS, other user 404). Frontend `tsc`, 11 vitest tests and `next build` pass.
-- Laptop with real Gemini and Qwen: pending (waits for the faithfulness benchmark to free the GPU).
+- Laptop (2026-12-11, qwen2.5:7b local on the 6 GB GPU, Gemini key set; backend tests 25 passed there):
+  - Academic research (OpenAlex, arXiv, Crossref): completed, plan 24 s + run 129 s, 2 claims both supported, 3 citations (one paper, three passages: now listed once), 0 contradictions found. Reviewer note: one claim ("compared to fine-tuning alone") was judged supported though the passages make no head-to-head comparison; a directly comparative paper in the library was not cited.
+  - Fact check (OpenAlex, arXiv): supported, 11 evidence passages, 372 s. Most labels fair; one wrong (ReDeEP, a hallucination-detection paper, labelled "supports"), two weak.
+  - Fact check, web only: supported, 8 web results added, 75 s. Fact check with cloud allowed: supported, 10 passages, 103 s (provider not recorded then: fixed above).
+  - Exports: all 24 (6 formats × 2 styles × 2 runs) returned 200 in ≤0.3 s; PDF 2 and 3 pages; no broken characters, citation numbers match, no invented authors, years or DOIs.
+  - Reference library: 56 sources in APA and IEEE, 56 BibTeX and RIS entries; web results flagged as missing authors and year.
+  - Comparison table: see below.
 
 ## Limitations
 
+- Labels come from one Qwen 7B judgement and can be wrong or generous (see the laptop notes); the screens say they are signals.
+- Contradiction detection found none in the laptop run; it only sees the up to 12 passages the answer used.
+- Duplicate detection misses web results whose search-result title differs from the paper's title (2 such pairs on the laptop).
+- Passage text from some PDFs has broken characters from extraction (e.g. "B�chard"); exports are clean.
 - Retraction and correction status is not checked (shown as not checked). MLA, Harvard and Chicago are not offered (agreed scope: APA and IEEE).

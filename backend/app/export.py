@@ -173,6 +173,11 @@ def blocks(run, docs: dict, style: str) -> list[tuple[str, str]]:
             for c in res["contradictions"]:
                 b.append(("p", c["topic"]))
                 b += [("li", f"[{s['citation']}] {s['position']}") for s in c["sides"]]
+        if res.get("comparison"):
+            t = res["comparison"]
+            b += [("h2", "Comparison"), ("p", f"{', '.join(t['items'])} compared on {', '.join(t['dimensions'])}. "
+                                              "Each cell was checked against the passage it cites.")]
+            b += [("li", f"{c['item']}, {c['dimension']}: {c['text']}") for c in t["cells"]]
 
     if res.get("limitations"):
         b.append(("h2", "Limitations"))

@@ -322,3 +322,38 @@ def test_old_database_gets_new_columns(tmp_path):
 
 def test_claims_use_the_answers_citation_numbers():
     assert rag.number_claim("Both discuss it [E3, E1].", {"E1": 2, "E3": 1}) == "Both discuss it [1][2]."
+
+
+def test_route_picks_a_mode_and_the_run_keeps_the_decision(client, fake):
+    signup(client)
+    pid = project(client)
+    r = client.post("/api/v1/route", json={"project_id": pid, "question": "What does the uploaded report conclude?"}).json()
+    assert r["mode"] == "quick" and r["by"] == "rules"  # document-only without documents is never chosen
+    fake.model.route = {"mode": "comparative", "reason": "Two methods.", "assumptions": ["2020 onwards"]}
+    upload(client, pid)
+    r = client.post("/api/v1/route", json={"project_id": pid, "question": "Transformers versus RNNs?"}).json()
+    assert r["mode"] == "comparative" and r["assumptions"] == ["2020 onwards"]
+    run = client.post("/api/v1/research", json={"project_id": pid, "question": ASK, "mode": "comparative", "routing": r}).json()
+    assert run["options"]["routing"]["reason"] == "Two methods."
+    run = wait_status(client, run["id"], "awaiting_approval")
+    client.post(f"/api/v1/research/{run['id']}/approve", json={"subquestions": []})
+    done = wait_status(client, run["id"], "completed", "failed")
+    table = done["result"]["comparison"]
+    assert table["items"] == ["A", "B"] and len(table["cells"]) == 1
+    cell = table["cells"][0]
+    assert cell["citations"] and cell["text"].endswith(f"[{cell['citations'][0]}].")  # same numbers as the report
+    assert {c["n"] for c in done["result"]["citations"]} >= set(cell["citations"])
+    md = client.get(f"/api/v1/research/{run['id']}/export?format=md").text
+    assert "## Comparison" in md and "A, speed: A is fast" in md
+
+
+def test_code_upload_is_indexed_for_technical_research(client):
+    signup(client)
+    pid = project(client)
+    src = b"import os\n\ndef search(query, limit=10):\n    return []\n\nclass Index:\n    pass\n"
+    d = upload(client, pid, src, "api.py").json()
+    assert d["kind"] == "code"
+    doc = client.get(f"/api/v1/documents/{d['id']}").json()
+    assert doc["status"] == "ready", doc
+    assert "def search" in client.get(f"/api/v1/documents/{d['id']}/pages/1").json()["chunks"][0]["text"]
+    assert upload(client, pid, b"\x00\x01binary", "x.py").status_code == 415

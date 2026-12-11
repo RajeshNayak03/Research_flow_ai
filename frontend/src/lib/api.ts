@@ -118,6 +118,8 @@ export interface ChatResult {
   /** answered | uncited (no valid citation, so not grounded) | insufficient_evidence | general | completed | partial */
   status: string; claims: Claim[]; limitations: string[];
   contradictions?: Contradiction[];
+  /** Comparative runs: items x dimensions; every cell cites passages and passed claim verification. */
+  comparison?: { items: string[]; dimensions: string[]; cells: { item: string; dimension: string; text: string; verdict: Verdict; citations: number[] }[] } | null;
   /** Fact-check runs only. */
   verdict?: FactVerdict; evidence?: FactEvidence[];
 }
@@ -176,7 +178,15 @@ export function parseDomains(text: string): string[] | null {
   return out.every((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)) ? out : null;
 }
 
-export interface RunOptions { mode?: "deep" | "academic" | "fact_check"; providers?: Provider[]; filters?: SourceFilters }
+export type RunMode = "deep" | "academic" | "comparative" | "technical" | "fact_check";
+/** Automatic mode choice (workflow §4): what the router picked, why, and what it assumed. */
+export interface RouteResult {
+  mode: "quick" | "document" | RunMode | "data"; reason: string; objective: string; entities: string[]; timeframe: string;
+  assumptions: string[]; by: "model" | "rules";
+}
+export const routeQuestion = (project_id: string, question: string) =>
+  req<RouteResult>("/route", { method: "POST", body: JSON.stringify({ project_id, question }) });
+export interface RunOptions { mode?: RunMode; providers?: Provider[]; filters?: SourceFilters; routing?: RouteResult | null }
 export interface ResearchRun {
   id: string; project_id: string; question: string; document_ids: string[] | null; options: RunOptions | null; status: RunStatus;
   plan: string[] | null; result: ChatResult | null; error: string; created_at: string; event_count: number;

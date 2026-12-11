@@ -221,7 +221,6 @@ def test_renumber_maps_evidence_ids_in_order_of_use():
     cites = [{"evidence_id": f"E{i}", "doc_id": "d", "title": "t", "page": i, "text": "x"} for i in (1, 2, 3)]
     text, out = rag.renumber("A [E3]. B [E1, E3]. C [E9].", cites)
     assert text == "A [1]. B [2][1]. C ." and [(c["n"], c["page"]) for c in out] == [(1, 3), (2, 1)]
-    assert rag.relabel("B [E1, E3].", {"E3": 1, "E1": 2}) == "B [2][1]."  # claims keep the answer's numbers
     assert rag.renumber("A [E3].", cites, also=["E2", "E3"])[1][1]["page"] == 2  # cited outside the text: numbered after
 
 
@@ -319,3 +318,7 @@ def test_old_database_gets_new_columns(tmp_path):
                              "pages INTEGER, chunks INTEGER, created_at DATETIME)"))
     dbm.init(url)
     assert "source" in {c["name"] for c in sa.inspect(dbm.engine).get_columns("documents")}
+
+
+def test_claims_use_the_answers_citation_numbers():
+    assert rag.number_claim("Both discuss it [E3, E1].", {"E1": 2, "E3": 1}) == "Both discuss it [1][2]."

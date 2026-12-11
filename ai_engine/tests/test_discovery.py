@@ -88,3 +88,8 @@ def test_later_empty_draft_keeps_earlier_cited_answer(eng, pdf, fake_llm):
     engine_llm.set_llm(llm)
     r = eng.run_research("p", "How does rubisco fix carbon?", subquestions=[], max_loops=1)
     assert len(drafts) == 2 and r["claims"] and r["status"] == "partial"
+
+
+def test_evidence_labels_are_stripped_from_search_queries():
+    from ai_engine.agents.research import _EID
+    assert _EID.sub("", "E2 mentions that RAG helps [E1, E3].").strip() == "mentions that RAG helps ."

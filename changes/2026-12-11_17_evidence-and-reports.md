@@ -13,7 +13,6 @@
 | Literature review screen | Sample data replaced: project picker, real comparison table (each value links to its passage), CSV export with formula-injection guard, and the disagreements found by the project's runs. Sample "themes" and "research gaps" cards removed rather than kept as fakes | `app/app/literature/page.tsx`, `lib/citations.ts` |
 | Report export | `GET /research/{rid}/export`: PDF (PyMuPDF), Word (python-docx), Markdown, HTML, BibTeX, RIS; APA 7 or IEEE references from saved document metadata, never invented. No new dependencies | `backend/app/export.py` (new), `main.py` |
 | Report screens | Report page shows the server-built report with downloads; Reports list and project page list real completed runs; run page gets "Report and export"; answer view shows fact-check evidence and "Where sources disagree" with jump-to-source | `reports/[reportId]/page.tsx`, `app/app/reports/page.tsx`, `projects/[id]/page.tsx`, `LiveAnswer.tsx`, `ResearchRun.tsx`, `Shell.tsx`, `lib/api.ts` |
-| Bug fix | Claim texts were renumbered on their own, so a claim citing source 2 showed [1]; claims now share the answer's numbers | `backend/app/rag.py` (`relabel`), `main.py` |
 
 ## Tests (actual results)
 

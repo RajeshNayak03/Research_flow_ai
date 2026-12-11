@@ -1,6 +1,7 @@
 """LangGraph research workflow: plan -> discover -> retrieve -> synthesize -> verify -> (bounded loop) ->
 contradictions -> report."""
 import json
+import re
 from typing import Callable, TypedDict
 
 from langgraph.graph import END, StateGraph
@@ -24,6 +25,7 @@ Write up to 2 new search queries that could find evidence for them.
 Return JSON: {{"queries": ["..."]}}"""
 
 
+_EID = re.compile(r"\[?\bE\d+(?:\s*,\s*E\d+)*\]?")
 _DRAFT = {"answered": "Draft answer written", "uncited": "The model's draft had no valid citations",
           "insufficient_evidence": "The model judged the evidence insufficient"}
 
@@ -144,7 +146,8 @@ def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None,
 
     def refine(s: State):
         check()
-        weak = [c["text"] for c in s["claims"] if c["verdict"] in ("unsupported", "unverified")]
+        # [E#] labels mean nothing to a search provider, so they are stripped from claims and queries.
+        weak = [_EID.sub("", c["text"]).strip() for c in s["claims"] if c["verdict"] in ("unsupported", "unverified")]
         if not weak:  # no answer at all: rephrase the question rather than ask for queries about nothing
             emit({"type": "status", "step": "refine", "message": "No answer yet; searching with rephrased questions"})
             return {"queries": rewrite_query(s["question"])[1:] or [s["question"]], "loops": s["loops"] + 1}
@@ -153,7 +156,7 @@ def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None,
             text, _ = complete([{"role": "user", "content": _REFINE.format(claims="\n".join(weak))}],
                                purpose="rewrite", json_mode=True, private=True,
                                allow_cloud=s.get("allow_cloud", False))
-            queries = _json_list(text, "queries")[:2]
+            queries = [q for q in (_EID.sub("", q).strip() for q in _json_list(text, "queries")[:2]) if q]
         except Exception:
             queries = []
         return {"queries": queries or weak[:2], "loops": s["loops"] + 1}

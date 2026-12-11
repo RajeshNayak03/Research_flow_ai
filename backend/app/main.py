@@ -488,7 +488,7 @@ def _research_result(pid: str, item: dict) -> dict:
     if item["status"] == "insufficient_evidence" and not text:
         text = "I couldn't find enough evidence in the searched sources to answer this."
     ids = {c["evidence_id"]: c["n"] for c in cites}
-    claims = [{"text": rag.relabel(c["text"], ids), "verdict": c["verdict"], "reason": c.get("reason", ""),
+    claims = [{"text": rag.number_claim(c["text"], ids), "verdict": c["verdict"], "reason": c.get("reason", ""),
                "citations": [ids[i] for i in c.get("evidence_ids", []) if i in ids]} for c in item.get("claims", [])]
     contradictions = [{"topic": c["topic"], "sides": [{"citation": ids[s["evidence_id"]], "position": s["position"]}
                                                       for s in c["sides"] if s["evidence_id"] in ids]} for c in contra]

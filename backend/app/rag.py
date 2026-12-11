@@ -14,11 +14,6 @@ def passage(e: dict) -> dict:
             "score": e.get("score")}
 
 
-def relabel(text: str, numbers: dict[str, int]) -> str:
-    """[E3, E1] -> [2][1] with numbers already given (claims share the answer's numbering)."""
-    return _CITE.sub(lambda m: "".join(f"[{numbers[i.strip()]}]" for i in m.group(1).split(",") if i.strip() in numbers), text)
-
-
 def renumber(answer: str, citations: list[dict], also: list[str] = ()) -> tuple[str, list[dict]]:
     """[E3, E1] -> [1][2]; returns the new text and numbered citations: the ones the answer uses, then the ids in
     `also` (passages cited outside the answer text, such as contradictions or fact-check evidence)."""
@@ -37,3 +32,8 @@ def renumber(answer: str, citations: list[dict], also: list[str] = ()) -> tuple[
     text = _CITE.sub(fix, answer)
     order += [i for i in dict.fromkeys(also) if i in by_id and i not in order]
     return text, [{"n": n, **passage(by_id[i])} for n, i in enumerate(order, start=1)]
+
+
+def number_claim(text: str, ids: dict[str, int]) -> str:
+    """Rewrite a claim's [E#] markers with the answer's numbers, so a claim and the answer cite the same [n]."""
+    return _CITE.sub(lambda m: "".join(f"[{ids[i]}]" for i in (x.strip() for x in m.group(1).split(",")) if i in ids), text)

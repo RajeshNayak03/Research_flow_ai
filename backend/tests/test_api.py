@@ -221,6 +221,7 @@ def test_renumber_maps_evidence_ids_in_order_of_use():
     cites = [{"evidence_id": f"E{i}", "doc_id": "d", "title": "t", "page": i, "text": "x"} for i in (1, 2, 3)]
     text, out = rag.renumber("A [E3]. B [E1, E3]. C [E9].", cites)
     assert text == "A [1]. B [2][1]. C ." and [(c["n"], c["page"]) for c in out] == [(1, 3), (2, 1)]
+    assert rag.renumber("A [E3].", cites, also=["E2", "E3"])[1][1]["page"] == 2  # cited outside the text: numbered after
 
 
 def test_users_cannot_see_or_cancel_each_others_runs(client):

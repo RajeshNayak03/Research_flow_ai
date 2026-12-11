@@ -104,3 +104,22 @@ reranking are always local. Every model attempt is written to the Usage table th
   citations, full_text, query, retrieved_at, keys}` (uploads have `source: null`). Their page text, citations and delete work
   like uploads. Extra `research.progress` events: `{type:"status", step:"discover", message}` and
   `{type:"sources", query, added, titles, counts: {provider: n}, errors: {provider: message}}`.
+
+## Evidence checks and reports (Phase 3, CR-0017)
+- **Contradictions.** A completed deep or academic run's `result.contradictions` is `[{topic, sides: [{citation: n, position}]}]`:
+  sources that disagree, each side pointing at a numbered citation from at least two different documents. Passages cited only by a
+  contradiction are numbered after the answer's own citations. Extra progress event: `{type:"contradictions", count}`.
+- **Fact check.** `POST /research` with `mode: "fact_check"` treats `question` as the claim. No plan step: the run starts in
+  `running` (`plan: []`), can use `providers` and `filters` like deep mode, and can be cancelled and re-run with `/approve`. Its
+  `result` adds `verdict: supported|contradicted|mixed|insufficient` and `evidence: [{citation: n, relation: supports|contradicts,
+  rationale}]`; `answer` is one sentence stating the verdict.
+- **Comparison table.** `POST /projects/{pid}/evidence-table` `{document_ids?: [id], redo: false}` → 202 `{started: n}`: extracts
+  method, dataset, sample size, results and limitations from each ready document not yet extracted (or all with `redo`), in the
+  background. `GET /projects/{pid}/evidence-table` → `{items: [document + {extraction: null | {status: running|done|failed,
+  fields?: {method|dataset|sample_size|results|limitations: {value, evidence: {doc_id, page, text, char_start, char_end}} | null},
+  error?}}]}`. `null` fields mean the passages did not say ("Unknown").
+- **Export.** `GET /research/{rid}/export?format=md|html|pdf|docx|bib|ris&style=apa|ieee` (defaults `md`, `apa`) → the file,
+  `Content-Disposition: attachment` (`inline` for `html`, used as the on-screen preview). Only for `completed` runs (409
+  otherwise). Report sections: title, objective (or claim), methodology (sources, filters, sub-questions, how claims were
+  checked), findings (or verdict and evidence), claim checks, where sources disagree, limitations, references. `bib`/`ris` hold
+  the cited documents only. Built from saved data; missing author, year or DOI is left out (uploads show `n.d.`).

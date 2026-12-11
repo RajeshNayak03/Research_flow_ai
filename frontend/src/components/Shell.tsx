@@ -7,7 +7,6 @@ import {
   PanelLeftClose, PanelLeftOpen, Plus, ScrollText, Search, Settings, Sun, User, X,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import { REPORTS } from "@/lib/mock-data";
 import { getProjects, logout } from "@/lib/api";
 import { cx } from "@/components/ui";
 import { useApp } from "@/lib/store";
@@ -46,8 +45,8 @@ function Breadcrumbs({ path }: { path: string }) {
   const crumbs = parts.map((p, i) => ({
     // "research" and project-level "reports" are path segments, not pages, so they are not links.
     href: p === "research" || (p === "reports" && parts.includes("projects")) ? "" : "/" + parts.slice(0, i + 1).join("/"),
-    label: LABELS[p] ?? projects?.find((x) => x.id === p)?.name ?? REPORTS.find((x) => x.id === p)?.title
-      ?? (p.startsWith("s-") ? "Run" : parts[i - 1] === "sources" ? "Document" : p),
+    label: LABELS[p] ?? projects?.find((x) => x.id === p)?.name 
+      ?? (p.startsWith("s-") || parts[i - 1] === "research" ? "Run" : parts[i - 1] === "reports" ? "Report" : parts[i - 1] === "sources" ? "Document" : p),
   })).filter((c) => !(c.label === "Research" && parts.includes("projects")));
   return (
     <nav aria-label="Breadcrumb" className="hidden min-w-0 lg:block">

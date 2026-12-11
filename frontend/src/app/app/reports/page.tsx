@@ -1,29 +1,37 @@
 "use client";
 import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
 import { ScrollText } from "lucide-react";
-import { Card, PageHeader } from "@/components/ui";
-import { PROJECTS, REPORTS } from "@/lib/mock-data";
-import { useApp } from "@/lib/store";
-import { useHydrated } from "@/lib/use-hydrated";
+import { Card, PageHeader, StateView } from "@/components/ui";
+import { getProjects, getRuns } from "@/lib/api";
 
+/** Every completed research or fact-check run is a report that can be exported. */
 export default function Reports() {
-  const hydrated = useHydrated();
-  const saved = useApp((s) => s.reports);
-  const sessions = useApp((s) => s.sessions);
-  const fromRuns = hydrated ? sessions.filter((s) => saved[s.id]).map((s) => ({ id: s.id, projectId: s.projectId, title: s.question, template: "Research report", updatedAt: saved[s.id].savedAt.slice(0, 10) })) : [];
-  const all = [...fromRuns, ...REPORTS];
+  const q = useQuery({
+    queryKey: ["reports"],
+    // shortcut: one request per project, like getDocuments(); add GET /reports if this gets slow
+    queryFn: async () => {
+      const projects = await getProjects();
+      const runs = await Promise.all(projects.map(async (p) => (await getRuns(p.id)).map((r) => ({ ...r, projectName: p.name }))));
+      return runs.flat().filter((r) => r.status === "completed").sort((a, b) => b.created_at.localeCompare(a.created_at));
+    },
+  });
   return (
     <div className="mx-auto max-w-5xl">
-      <PageHeader title="Reports" sub="Drafts and saved reports across projects." />
-      <Card className="p-0">
-        <ul className="divide-y divide-line">
-          {all.map((r) => (
-            <li key={r.id}><Link href={`/app/projects/${r.projectId}/reports/${r.id}`} className="flex flex-wrap items-center gap-3 px-4 py-3 hover:bg-surface-2">
-              <ScrollText className="size-4 text-muted" /><span className="min-w-0 flex-1 truncate font-medium">{r.title}</span>
-              <span className="text-xs text-muted">{PROJECTS.find((p) => p.id === r.projectId)?.name} · {r.template} · {r.updatedAt}</span></Link></li>
-          ))}
-        </ul>
-      </Card>
+      <PageHeader title="Reports" sub="Completed research runs, ready to export as PDF, Word, Markdown, BibTeX or RIS." />
+      {q.isLoading ? <StateView state="loading" /> : !q.data?.length ? (
+        <StateView state="empty" action={<p className="text-sm text-muted">Finish a deep research or fact-check run to get a report.</p>} />
+      ) : (
+        <Card className="p-0">
+          <ul className="divide-y divide-line">
+            {q.data.map((r) => (
+              <li key={r.id}><Link href={`/app/projects/${r.project_id}/reports/${r.id}`} className="flex flex-wrap items-center gap-3 px-4 py-3 hover:bg-surface-2">
+                <ScrollText className="size-4 text-muted" /><span className="min-w-0 flex-1 truncate font-medium">{r.question}</span>
+                <span className="text-xs text-muted">{r.projectName} · {r.options?.mode === "fact_check" ? "Fact check" : "Research report"} · {r.created_at.slice(0, 10)}</span></Link></li>
+            ))}
+          </ul>
+        </Card>
+      )}
     </div>
   );
 }

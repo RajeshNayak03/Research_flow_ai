@@ -14,8 +14,9 @@ def passage(e: dict) -> dict:
             "score": e.get("score")}
 
 
-def renumber(answer: str, citations: list[dict]) -> tuple[str, list[dict]]:
-    """[E3, E1] -> [1][2]; returns the new text and numbered citations (only ones the answer uses)."""
+def renumber(answer: str, citations: list[dict], also: list[str] = ()) -> tuple[str, list[dict]]:
+    """[E3, E1] -> [1][2]; returns the new text and numbered citations: the ones the answer uses, then the ids in
+    `also` (passages cited outside the answer text, such as contradictions or fact-check evidence)."""
     by_id = {c["evidence_id"]: c for c in citations}
     order: list[str] = []
 
@@ -29,6 +30,7 @@ def renumber(answer: str, citations: list[dict]) -> tuple[str, list[dict]]:
         return "".join(out)
 
     text = _CITE.sub(fix, answer)
+    order += [i for i in dict.fromkeys(also) if i in by_id and i not in order]
     return text, [{"n": n, **passage(by_id[i])} for n, i in enumerate(order, start=1)]
 
 

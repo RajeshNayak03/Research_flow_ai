@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, CheckCircle2, Loader2, Plus, RotateCcw, Square, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, CheckCircle2, FileText, Loader2, Plus, RotateCcw, Square, Trash2 } from "lucide-react";
 import { Badge, Button, ButtonLink, Card, StateView, Toast, cx, inputCls } from "@/components/ui";
 import { ResultView } from "@/components/LiveAnswer";
 import { RUN_ACTIVE, approvePlan, cancelRun, getProject, getRun, startResearch, watchRun, type ProgressEvent, type ResearchRun } from "@/lib/api";
@@ -72,7 +72,7 @@ export function ResearchRunView({ runId }: { runId: string }) {
     <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 py-6 md:px-8">
       <header>
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted">
-          <Badge>Deep research</Badge><span>{project.data?.name ?? "Project"}</span><span>·</span>
+          <Badge>{run.options?.mode === "fact_check" ? "Fact check" : run.options?.mode === "academic" ? "Academic research" : "Deep research"}</Badge><span>{project.data?.name ?? "Project"}</span><span>·</span>
           <time dateTime={run.created_at}>{new Date(run.created_at).toLocaleString()}</time>
           <Badge>{STATUS_LABEL[run.status]}</Badge>
         </div>
@@ -101,6 +101,11 @@ export function ResearchRunView({ runId }: { runId: string }) {
       )}
 
       {run.result && <ResultView r={run.result} body={run.result.answer} meta={run.result} question={run.question} projectId={run.project_id} />}
+      {run.status === "completed" && (
+        <div className="flex justify-end">
+          <ButtonLink href={`/app/projects/${run.project_id}/reports/${run.id}`}><FileText className="size-4" /> Report and export</ButtonLink>
+        </div>
+      )}
 
       <p className="text-sm text-muted"><Link href={`/app/projects/${run.project_id}`} className="underline">Back to project</Link></p>
       <Toast message={toast} />
@@ -161,6 +166,7 @@ function Steps({ events, running, busy, onCancel }: { events: ProgressEvent[]; r
     if (e.type === "search") return [{ text: `Searched: ${e.query}`, sub: true }];
     if (e.type === "evidence") return [{ text: `${e.count} evidence passages collected so far`, sub: true }];
     if (e.type === "verification") return [{ text: `${e.supported} of ${e.total} claims supported by their citations`, sub: true }];
+    if (e.type === "contradictions") return [{ text: e.count ? `${e.count} disagreement(s) between sources found` : "No disagreement between sources found", sub: true }];
     return [];
   });
   return (

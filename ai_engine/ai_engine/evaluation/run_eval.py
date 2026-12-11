@@ -10,6 +10,7 @@ Swap in --corpus/--dataset for a real one.
 import argparse
 import json
 import statistics
+import sys
 import time
 from collections import Counter
 from pathlib import Path
@@ -74,6 +75,7 @@ def evaluate(store, reranker, dataset: list[dict], k: int = 5, llm: bool = False
             if llm:
                 row.update(_answer(item["question"], hits))
             rows.append(row)
+            print(json.dumps(row), file=sys.stderr, flush=True)  # progress, and rows survive a crash
     return summarize(rows), rows
 
 

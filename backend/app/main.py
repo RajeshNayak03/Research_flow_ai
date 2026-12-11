@@ -462,7 +462,7 @@ def _research_job(rid: str, cancel: threading.Event) -> None:
         if item["status"] == "insufficient_evidence" and not text:
             text = "I couldn't find enough evidence in the searched sources to answer this."
         ids = {c["evidence_id"]: c["n"] for c in cites}
-        claims = [{"text": rag.renumber(c["text"], item["citations"])[0], "verdict": c["verdict"], "reason": c.get("reason", ""),
+        claims = [{"text": rag.number_claim(c["text"], ids), "verdict": c["verdict"], "reason": c.get("reason", ""),
                    "citations": [ids[i] for i in c.get("evidence_ids", []) if i in ids]} for c in item.get("claims", [])]
         result = _save(pid, "deep", text, cites, item.get("model"), item["status"], claims=claims,
                        limitations=item.get("limitations", []))

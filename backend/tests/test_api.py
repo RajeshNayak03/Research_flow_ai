@@ -317,3 +317,7 @@ def test_old_database_gets_new_columns(tmp_path):
                              "pages INTEGER, chunks INTEGER, created_at DATETIME)"))
     dbm.init(url)
     assert "source" in {c["name"] for c in sa.inspect(dbm.engine).get_columns("documents")}
+
+
+def test_claims_use_the_answers_citation_numbers():
+    assert rag.number_claim("Both discuss it [E3, E1].", {"E1": 2, "E3": 1}) == "Both discuss it [1][2]."

@@ -1,6 +1,6 @@
 # CR-0016 — Source discovery: papers and web in deep research, Academic mode
 
-**Date:** 2026-12-10 · **Type:** feature (Phase 3, workstream 2) · **Status:** in review · **Branch / PR:** `claude/project-thread-7ki5eo`, PR #8 (builds on PR #7)
+**Date:** 2026-12-10 · **Type:** feature (Phase 3, workstream 2) · **Status:** in review (laptop-tested) · **Branch / PR:** `claude/project-thread-7ki5eo`, PR #8 (builds on PR #7)
 **Inputs:** Phase 3 plan item 2; `docs/ResearchFlow_AI_WORKFLOW.md` §2 (node P), §5, §9, §14 and Appendix B §12; audit gap G-7.
 
 ## What changed
@@ -22,7 +22,8 @@
 - Container: ai_engine + external_apis + llm_gateway **46 passed**; backend **18 passed**; frontend `tsc`, 10 vitest tests and `next build` pass.
 - Laptop, run 1 (qwen2.5:7b local): 44 + 18 passed. OpenAlex, Crossref, arXiv and DuckDuckGo returned results; **Semantic Scholar returned 429** (no API key). 3 open-access PDFs ingested (33, 21, 11 pages), 32 sources saved. Answer: insufficient evidence; the refine loop invented off-topic queries (climate, social media). Both fixed.
 - Laptop, run 2 (with the refine fix and 8k context): refine now rephrases the question (5 of 32 sources weakly off-topic, down from 16). Loop 1 produced an answer with 7 weak claims; loop 2's empty draft replaced it, and reranker scores were all 1.00. Both fixed (keep earlier answer, raw logits).
-- Laptop, run 3: see below.
+- Laptop, run 3 (2026-12-11, all fixes; 938 s because an evaluation job and a server held the GPU, so Qwen ran mostly on CPU; run 2 took 329 s): **first cited answer**, report status `partial`. Every loop produced a draft; 9 claims: 3 supported, 5 unsupported, 1 contradicted; 5 citations to fetched papers; raw reranker scores 5.4 to 7.6 for the top passages. 32 sources (3 full text), 1 off-topic and about 5 tangential. Two display/query bugs found and fixed after the run: claims were renumbered separately from the answer (claim said [1][2] where the answer said [3][4]), and `[E#]` labels leaked into refine search queries.
+- Container after the run 3 fixes: 47 + 19 passed.
 
 ## Limitations
 
@@ -31,4 +32,5 @@
 - Fetched text stays in `private=True` prompts because it is mixed with uploads, so it goes to local Qwen unless the project allows cloud.
 - Peer review is known only where the provider says (journal/conference type); otherwise unknown and excluded by "peer-reviewed only".
 - An uploaded PDF is not matched against the same paper fetched online.
+- Most claims fail verification when 29 of 32 sources are abstracts only; more open-access full text per run (`RF_FULLTEXT_PER_RUN`) trades time for support.
 - The raw-logit reranker change makes `MIN_RERANK_SCORE` filter for the first time on the laptop, which also affects quick answers; the evaluation workstream should re-tune it.

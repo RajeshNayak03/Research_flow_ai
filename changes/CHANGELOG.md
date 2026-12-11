@@ -4,6 +4,15 @@ Newest first. Every change to the project folder or repository is listed here.
 
 ## 2026-12-10
 
+### CR-0016 — Source discovery: papers and web in deep research, Academic mode
+
+Deep research can search OpenAlex, Crossref, arXiv, Semantic Scholar and (opt-in) the web; Academic mode searches papers only. Fetched papers become project documents with provenance and are cited like uploads; filters for year, preprints, peer review and domain. Also fixes found in laptop runs: 8k context for local Qwen, raw reranker scores, refine loop. Record: `2026-12-10_16_source-discovery.md`. Decisions D-43 to D-45.
+
+| Action | From | To |
+|---|---|---|
+| Added | — | `ai_engine/ai_engine/discovery.py`, `backend/app/discover.py`, `backend/smoke_discovery.py`, `changes/2026-12-10_16_source-discovery.md` |
+| Updated | agent graph, `/research` API, `Document`, provider clients, gateway, reranker, composer and source viewer | see the record |
+
 ### CR-0015 — Deep research workflow
 
 Plan approval before research, a real server-side Cancel, research runs saved on the server (resume after reload or restart) and live progress from real agent steps. Record: `2026-12-10_15_research-workflow.md`.

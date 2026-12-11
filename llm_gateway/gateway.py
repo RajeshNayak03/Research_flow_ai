@@ -63,7 +63,7 @@ def _kwargs(t: Target, json_mode: bool, max_tokens: int | None) -> dict:
         # LiteLLM retries 429/5xx/timeouts with backoff before we fall back to local
         kw |= {"api_key": config.GEMINI_API_KEY, "num_retries": config.CLOUD_RETRIES}
     else:
-        kw["api_base"] = config.OLLAMA_BASE
+        kw |= {"api_base": config.OLLAMA_BASE, "num_ctx": config.LOCAL_NUM_CTX}
     if json_mode:
         kw["response_format"] = {"type": "json_object"}
     if max_tokens:

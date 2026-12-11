@@ -16,9 +16,10 @@ from sqlalchemy.orm import Session as DB
 
 from . import config  # first: puts ai_engine and the repo root on sys.path
 import ai_engine
+from ai_engine.discovery import ACADEMIC
 import llm_gateway.config as gw
 
-from . import db as dbm, ingest, llm, rag
+from . import db as dbm, discover, ingest, llm, rag
 from .auth import check_password, current_user, end_session, hash_password, start_session
 from .db import Chunk, Document, Message, Project, ResearchRun, Usage, User, get_db
 
@@ -88,7 +89,7 @@ def project_out(p: Project, db: DB):
 
 def doc_out(d: Document):
     return {k: getattr(d, k) for k in ("id", "project_id", "filename", "kind", "size", "status", "error", "pages",
-                                       "chunks", "created_at")}
+                                       "chunks", "source", "created_at")}
 
 
 def own_project(db: DB, user: User, pid: str) -> Project:
@@ -180,7 +181,8 @@ def _upload_path(d: Document):
 
 def _remove_doc_files(d: Document):
     ingest.delete_index(d.project_id, d.id)
-    _upload_path(d).unlink(missing_ok=True)
+    if d.source is None:  # fetched papers and web results keep only their indexed text, no file
+        _upload_path(d).unlink(missing_ok=True)
 
 
 @api.post("/projects/{pid}/documents/upload", status_code=202)
@@ -353,10 +355,27 @@ ACTIVE_RUN = {"planning", "running"}  # a worker thread owns the run in these st
 _cancels: dict[str, threading.Event] = {}
 
 
+Provider = Literal["openalex", "crossref", "arxiv", "semantic_scholar", "web"]
+Domain = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=r"^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")]
+
+
+class SourceFilters(BaseModel):
+    year_from: int | None = Field(default=None, ge=1500, le=2100)
+    year_to: int | None = Field(default=None, ge=1500, le=2100)
+    include_preprints: bool = True
+    peer_reviewed_only: bool = False
+    domains: list[Domain] = Field(default=[], max_length=20)
+    exclude_domains: list[Domain] = Field(default=[], max_length=20)
+
+
 class ResearchIn(BaseModel):
     project_id: str
     question: str = Field(min_length=8, max_length=4000)
     document_ids: list[str] | None = None
+    # academic: papers only, by default from all four academic APIs. deep: uploads plus any providers chosen.
+    mode: Literal["deep", "academic"] = "deep"
+    providers: list[Provider] | None = None
+    filters: SourceFilters = SourceFilters()
 
 
 class PlanIn(BaseModel):
@@ -365,8 +384,8 @@ class PlanIn(BaseModel):
 
 
 def run_out(r: ResearchRun):
-    return {k: getattr(r, k) for k in ("id", "project_id", "question", "document_ids", "status", "plan", "result",
-                                       "error", "created_at")} | {"event_count": len(r.events or [])}
+    return {k: getattr(r, k) for k in ("id", "project_id", "question", "document_ids", "options", "status", "plan",
+                                       "result", "error", "created_at")} | {"event_count": len(r.events or [])}
 
 
 def own_run(db: DB, user: User, rid: str) -> ResearchRun:
@@ -402,7 +421,8 @@ def _plan_job(rid: str, question: str) -> None:
                 error="" if plan else "The model could not suggest sub-questions. Add your own, or run with the main question only.")
 
 
-def _wait_for_documents(rid: str, pid: str, doc_ids: list[str] | None, cancel: threading.Event) -> None:
+def _wait_for_documents(rid: str, pid: str, doc_ids: list[str] | None, cancel: threading.Event,
+                        need_docs: bool = True) -> None:
     """Files uploaded with the question may still be processing when the plan is approved."""
     told = False
     for _ in range(600):
@@ -413,7 +433,7 @@ def _wait_for_documents(rid: str, pid: str, doc_ids: list[str] | None, cancel: t
             busy = q.filter(Document.status.notin_(TERMINAL)).count()
             ready = q.filter_by(status="ready").count()
         if not busy:
-            if not ready:
+            if not ready and (need_docs or doc_ids):
                 raise ValueError("None of the selected documents could be processed. Upload them again.")
             return
         if cancel.is_set():
@@ -430,15 +450,19 @@ def _research_job(rid: str, cancel: threading.Event) -> None:
         with dbm.SessionLocal() as s:
             r = s.get(ResearchRun, rid)
             pid, question, doc_ids, plan = r.project_id, r.question, r.document_ids, r.plan or []
+            uid, opts = r.user_id, r.options or {}
             allow_cloud = s.get(Project, pid).allow_cloud_for_documents
-        _wait_for_documents(rid, pid, doc_ids, cancel)
+        providers = opts.get("providers") or []
+        _wait_for_documents(rid, pid, doc_ids, cancel, need_docs=not providers)
+        find = discover.make(pid, uid, providers, opts.get("filters")) if providers else None
         item = ai_engine.run_research(pid, question, on_event=lambda e: e["type"] != "done" and _emit(rid, e),
-                                      allow_cloud=allow_cloud, doc_ids=doc_ids, subquestions=plan, cancel=cancel)
+                                      allow_cloud=allow_cloud, doc_ids=doc_ids, subquestions=plan, cancel=cancel,
+                                      discover=find)
         text, cites = rag.renumber(item["answer"] or "", item["citations"])
         if item["status"] == "insufficient_evidence" and not text:
-            text = "I couldn't find enough evidence in your documents to answer this."
+            text = "I couldn't find enough evidence in the searched sources to answer this."
         ids = {c["evidence_id"]: c["n"] for c in cites}
-        claims = [{"text": rag.renumber(c["text"], item["citations"])[0], "verdict": c["verdict"], "reason": c.get("reason", ""),
+        claims = [{"text": rag.number_claim(c["text"], ids), "verdict": c["verdict"], "reason": c.get("reason", ""),
                    "citations": [ids[i] for i in c.get("evidence_ids", []) if i in ids]} for c in item.get("claims", [])]
         result = _save(pid, "deep", text, cites, item.get("model"), item["status"], claims=claims,
                        limitations=item.get("limitations", []))
@@ -461,9 +485,16 @@ def start_research(body: ResearchIn, user: User = Depends(current_user), db: DB 
     p = own_project(db, user, body.project_id)
     for did in body.document_ids or []:
         own_doc(db, user, did)
-    if not db.query(Document).filter_by(project_id=p.id).filter(Document.status != "failed").first():
-        raise HTTPException(409, "This project has no documents yet. Upload a file first.")
-    r = ResearchRun(project_id=p.id, user_id=user.id, question=body.question.strip(), document_ids=body.document_ids or None)
+    providers = body.providers if body.providers is not None else (ACADEMIC if body.mode == "academic" else [])
+    if body.mode == "academic":
+        providers = [x for x in providers if x != "web"]
+        if not providers:
+            raise HTTPException(422, "Academic research needs at least one paper source.")
+    if not providers and not db.query(Document).filter_by(project_id=p.id).filter(Document.status != "failed").first():
+        raise HTTPException(409, "This project has no documents yet. Upload a file or choose paper or web sources.")
+    r = ResearchRun(project_id=p.id, user_id=user.id, question=body.question.strip(), document_ids=body.document_ids or None,
+                    options={"mode": body.mode, "providers": list(dict.fromkeys(providers)),
+                             "filters": body.filters.model_dump()})
     db.add(r)
     db.add(Message(project_id=p.id, role="user", mode="deep", content=r.question))
     db.commit()

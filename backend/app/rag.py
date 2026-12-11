@@ -30,3 +30,8 @@ def renumber(answer: str, citations: list[dict]) -> tuple[str, list[dict]]:
 
     text = _CITE.sub(fix, answer)
     return text, [{"n": n, **passage(by_id[i])} for n, i in enumerate(order, start=1)]
+
+
+def number_claim(text: str, ids: dict[str, int]) -> str:
+    """Rewrite a claim's [E#] markers with the answer's numbers, so a claim and the answer cite the same [n]."""
+    return _CITE.sub(lambda m: "".join(f"[{ids[i]}]" for i in (x.strip() for x in m.group(1).split(",")) if i in ids), text)

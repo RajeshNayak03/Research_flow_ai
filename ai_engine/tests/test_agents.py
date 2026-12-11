@@ -15,7 +15,7 @@ def test_research_completes_with_verified_claims(eng, pdf):
     r = eng.run_research("p", "How does rubisco fix carbon?", on_event=events.append)
     assert r["status"] == "completed" and r["citations"] and r["loops"] == 0
     steps = [e.get("step") for e in events if e["type"] == "status"]
-    assert steps == ["plan", "retrieve", "synthesize", "verify"]
+    assert steps == ["plan", "retrieve", "synthesize", "synthesize", "verify"]  # second: draft outcome
 
 
 def test_research_loop_is_bounded_and_drops_unsupported(eng, pdf, fake_llm):

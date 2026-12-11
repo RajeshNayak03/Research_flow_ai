@@ -92,3 +92,15 @@ reranking are always local. Every model attempt is written to the Usage table th
 - `backend/`: users, sessions, projects, uploads, authorization, SSE. Checks ownership before every `ai_engine` call.
 - `ai_engine/`: parsing, chunking, embeddings, Qdrant index, hybrid retrieval, cited answers, research agents (`docs/AI_ENGINE_INTERFACE.md`).
 - `llm_gateway/`: every LLM call, routing, fallback, usage (`docs/LLM_GATEWAY.md`).
+
+## Source discovery (Phase 3, CR-0016)
+- `POST /research` also takes `mode` (`"deep"` default, or `"academic"`), `providers` (any of `openalex`, `crossref`,
+  `arxiv`, `semantic_scholar`, `web`) and `filters` `{year_from?, year_to?, include_preprints (true), peer_reviewed_only (false),
+  domains: [], exclude_domains: []}` (domains like `nature.com`; 422 otherwise). Academic mode defaults to the four paper
+  APIs and never uses `web`. Deep mode searches only uploads unless `providers` is given. With providers chosen, a project
+  needs no uploads (otherwise 409). The run echoes them in `options`.
+- During the run each query is searched on the chosen providers; new results are saved as documents with `kind` `paper` or
+  `web` and a `source` object `{provider, url, doi, authors, year, venue, is_preprint, peer_reviewed, license, pdf_url,
+  citations, full_text, query, retrieved_at, keys}` (uploads have `source: null`). Their page text, citations and delete work
+  like uploads. Extra `research.progress` events: `{type:"status", step:"discover", message}` and
+  `{type:"sources", query, added, titles, counts: {provider: n}, errors: {provider: message}}`.

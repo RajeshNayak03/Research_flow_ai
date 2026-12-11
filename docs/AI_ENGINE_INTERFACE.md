@@ -64,3 +64,26 @@ Each claim in `run_research` = `{"text", "evidence_ids", "verdict", "reason"}`, 
 | `RF_CHUNK_TOKENS` / `RF_CHUNK_OVERLAP` | 400 / 60 | Words per chunk and overlap |
 | `RF_CANDIDATES` / `RF_RERANK_TOP` / `RF_FINAL_K` | 50 / 20 / 8 | Retrieval funnel |
 | `RF_MIN_RERANK_SCORE` | -2.0 | Reranker logit below which a passage is ignored |
+
+## Source discovery (CR-0016)
+
+```python
+ai_engine.ingest_pages(project_id, doc_id, title, pages)   # index already-extracted ai_engine.ingestion.Page list
+
+ai_engine.run_research(..., discover=None)
+# discover(query) -> {"doc_ids", "titles", "counts", "errors"}: a tool the caller supplies (backend/app/discover.py).
+# Graph: plan -> discover -> retrieve -> synthesize -> verify -> (refine -> discover -> retrieve ...).
+# The discover node calls it once per query (cancel is checked between queries), adds the new doc ids to a
+# doc_ids-limited run, and emits {"type":"status","step":"discover"} and {"type":"sources",...} events.
+
+from ai_engine import discovery
+discovery.find(query, providers, filters, seen)   # -> (new usable records, {"counts", "errors"})
+discovery.pages(record, full_text=False)          # -> (pages, used_full_text): open-access PDF if allowed, else abstract
+discovery.provenance(record, used_full_text, query, retrieved_at)
+discovery.keys(record)                            # dedupe identity: DOI and normalized title
+```
+
+Fetched text is cleaned (`discovery.clean`: control characters, instruction-like sentences) and the answer and verify prompts
+tell the model that evidence is quoted data. PDFs come only from a provider's open-access link, over http(s) to public hosts
+(checked on every redirect), ≤ 15 MB. Settings: `RF_DISCOVER_PER_PROVIDER` (5), `RF_DISCOVER_NEW_PER_QUERY` (4),
+`RF_FULLTEXT_PER_RUN` (3).

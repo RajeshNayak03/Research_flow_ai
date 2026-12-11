@@ -1,11 +1,14 @@
 """OpenAlex, Crossref, arXiv, Semantic Scholar and DuckDuckGo web search. All free, no key needed.
 
 Every function returns a list of records:
-{title, authors, year, doi, url, abstract, venue, source, is_preprint, citations}
-Missing fields are None. A provider that fails raises httpx.HTTPError; search() skips it and reports it.
+{title, authors, year, doi, url, abstract, venue, source, is_preprint, citations, pdf_url, peer_reviewed, license}
+Missing fields are None. pdf_url is set only for open-access copies (no paywall bypass); peer_reviewed is
+True/False only where the provider says so (journal/conference vs preprint), otherwise None. A provider that fails raises httpx.HTTPError; search() skips it and reports it.
 """
 import os
 import re
+import threading
+import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 
@@ -18,18 +21,39 @@ _S2_KEY = os.getenv("SEMANTIC_SCHOLAR_API_KEY", "")  # optional; without it the 
 TIMEOUT = 20
 
 
-def _get(url: str, **params) -> httpx.Response:
-    r = httpx.get(url, params=params, headers=_UA, timeout=TIMEOUT, follow_redirects=True)
-    r.raise_for_status()
-    return r
+# Minimum seconds between calls per host: arXiv asks for 3 s; the Semantic Scholar public pool is ~1 rps shared.
+_GAP = {"export.arxiv.org": 3.0, "api.semanticscholar.org": 1.1, "api.openalex.org": 0.15, "api.crossref.org": 0.1}
+_last: dict[str, float] = {}
+_gap_lock = threading.Lock()
+
+
+def _wait_turn(url: str) -> None:
+    host = httpx.URL(url).host
+    with _gap_lock:
+        t = max(time.monotonic(), _last.get(host, 0) + _GAP.get(host, 0))
+        _last[host] = t
+    time.sleep(max(0.0, t - time.monotonic()))
+
+
+def _get(url: str, headers: dict | None = None, **params) -> httpx.Response:
+    for attempt in (0, 1):
+        _wait_turn(url)
+        r = httpx.get(url, params=params, headers=headers or _UA, timeout=TIMEOUT, follow_redirects=True)
+        if r.status_code in (429, 503) and attempt == 0:  # one polite retry, honouring Retry-After (capped)
+            ra = r.headers.get("retry-after", "")
+            time.sleep(min(float(ra) if ra.isdigit() else 3.0, 10.0))
+            continue
+        r.raise_for_status()
+        return r
 
 
 def _rec(source, title, authors=None, year=None, doi=None, url=None, abstract=None, venue=None,
-         is_preprint=False, citations=None) -> dict:
+         is_preprint=False, citations=None, pdf_url=None, peer_reviewed=None, license=None) -> dict:
     doi = re.sub(r"^https?://(dx\.)?doi\.org/", "", doi, flags=re.I).lower() if doi else None
     return {"title": (title or "").strip() or None, "authors": authors or [], "year": year, "doi": doi,
             "url": url or (f"https://doi.org/{doi}" if doi else None), "abstract": abstract, "venue": venue,
-            "source": source, "is_preprint": is_preprint, "citations": citations}
+            "source": source, "is_preprint": is_preprint, "citations": citations, "pdf_url": pdf_url,
+            "peer_reviewed": False if is_preprint else peer_reviewed, "license": license}
 
 
 def _inverted_to_text(inv: dict | None) -> str | None:
@@ -46,11 +70,14 @@ def openalex(query: str, limit: int = 10) -> list[dict]:
     out = []
     for w in _get("https://api.openalex.org/works", **params).json().get("results", []):
         loc = w.get("primary_location") or {}
+        oa = w.get("best_oa_location") or {}
+        src_type = (loc.get("source") or {}).get("type")
         out.append(_rec("openalex", w.get("title"), [a["author"]["display_name"] for a in w.get("authorships", [])],
                         w.get("publication_year"), w.get("doi"), loc.get("landing_page_url"),
                         _inverted_to_text(w.get("abstract_inverted_index")),
                         (loc.get("source") or {}).get("display_name"), w.get("type") == "preprint",
-                        w.get("cited_by_count")))
+                        w.get("cited_by_count"), oa.get("pdf_url") if oa.get("is_oa") else None,
+                        True if src_type in ("journal", "conference") else None, oa.get("license")))
     return out
 
 
@@ -63,7 +90,9 @@ def crossref(query: str, limit: int = 10) -> list[dict]:
         out.append(_rec("crossref", (it.get("title") or [None])[0],
                         [f"{a.get('given', '')} {a.get('family', '')}".strip() for a in it.get("author", [])],
                         year, it.get("DOI"), it.get("URL"), abstract, (it.get("container-title") or [None])[0],
-                        it.get("subtype") == "preprint", it.get("is-referenced-by-count")))
+                        it.get("subtype") == "preprint" or it.get("type") == "posted-content",
+                        it.get("is-referenced-by-count"),
+                        peer_reviewed=True if it.get("type") in ("journal-article", "proceedings-article") else None))
     return out
 
 
@@ -79,22 +108,23 @@ def arxiv(query: str, limit: int = 10) -> list[dict]:
         out.append(_rec("arxiv", re.sub(r"\s+", " ", t("a:title")),
                         [a.findtext("a:name", namespaces=_ATOM) for a in e.findall("a:author", _ATOM)],
                         int(t("a:published")[:4]) if t("a:published") else None, t("arxiv:doi") or None,
-                        t("a:id"), re.sub(r"\s+", " ", t("a:summary")), "arXiv", True))
+                        t("a:id"), re.sub(r"\s+", " ", t("a:summary")), "arXiv", True,
+                        pdf_url=t("a:id").replace("/abs/", "/pdf/") or None))
     return out
 
 
 def semantic_scholar(query: str, limit: int = 10) -> list[dict]:
-    r = httpx.get("https://api.semanticscholar.org/graph/v1/paper/search", timeout=TIMEOUT,
-                  headers=_UA | ({"x-api-key": _S2_KEY} if _S2_KEY else {}),
-                  params={"query": query, "limit": limit,
-                          "fields": "title,authors,year,externalIds,url,abstract,venue,citationCount,publicationTypes"})
-    r.raise_for_status()
+    r = _get("https://api.semanticscholar.org/graph/v1/paper/search",
+             headers=_UA | ({"x-api-key": _S2_KEY} if _S2_KEY else {}), query=query, limit=limit,
+             fields="title,authors,year,externalIds,url,abstract,venue,citationCount,publicationTypes,openAccessPdf")
     out = []
     for p in r.json().get("data") or []:
         ids = p.get("externalIds") or {}
         out.append(_rec("semantic_scholar", p.get("title"), [a["name"] for a in p.get("authors", [])], p.get("year"),
                         ids.get("DOI"), p.get("url"), p.get("abstract"), p.get("venue") or None,
-                        "ArXiv" in ids and "DOI" not in ids, p.get("citationCount")))
+                        "ArXiv" in ids and "DOI" not in ids, p.get("citationCount"),
+                        (p.get("openAccessPdf") or {}).get("url") or None,
+                        True if {"JournalArticle", "Conference"} & set(p.get("publicationTypes") or []) else None))
     return out
 
 
@@ -137,6 +167,8 @@ def search(query: str, providers: list[str] | None = None, limit: int = 10) -> d
                 old = merged[k]
                 merged[k] = {f: old[f] if old[f] not in (None, [], "") else r[f] for f in old}
                 merged[k]["is_preprint"] = old["is_preprint"] and r["is_preprint"]  # published version wins
+                if True in (old["peer_reviewed"], r["peer_reviewed"]):
+                    merged[k]["peer_reviewed"] = True
             else:
                 merged[k] = r
     return {"results": list(merged.values()), "errors": errors, "counts": counts}

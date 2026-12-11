@@ -153,6 +153,7 @@ export function ResultView({ r, body, meta, question, projectId }: { r?: ChatRes
           </ul>
         </Card>
       )}
+      {r && r.claims.some((c) => c.stances?.length) && <ClaimEvidence claims={r.claims} cites={cites} />}
       {r && r.limitations.length > 0 && (
         <Card><h2 className="font-semibold">Limitations</h2><ul className="mt-2 list-disc space-y-1 pl-5 text-sm">{r.limitations.map((l) => <li key={l}>{l}</li>)}</ul></Card>
       )}
@@ -211,4 +212,32 @@ function Source({ c, projectId, active, onFocus }: { c: Citation; projectId: str
 function toMarkdown(q: string, r: ChatResult) {
   const refs = r.citations.map((c) => `${c.n}. ${c.filename}, page ${c.page}`).join("\n");
   return `# ${q}\n\n${r.answer}\n\n${refs ? `## Sources\n\n${refs}\n` : ""}\n_Answered by ${r.model}_\n`;
+}
+
+const STANCE = { supports: { label: "Supports", cls: "text-success", mark: "✓" }, contradicts: { label: "Contradicts", cls: "text-danger", mark: "✗" },
+  neutral: { label: "Neutral", cls: "text-muted", mark: "–" } } as const;
+
+/** Claim-evidence table: which cited source supports or contradicts which claim, and each claim's overall verdict. */
+function ClaimEvidence({ claims, cites }: { claims: ChatResult["claims"]; cites: Citation[] }) {
+  const cols = cites.filter((c) => claims.some((x) => x.citations.includes(c.n)));
+  return (
+    <Card className="overflow-x-auto p-0">
+      <table className="w-full min-w-[600px] text-left text-sm">
+        <caption className="border-b border-line px-4 py-3 text-left font-semibold">Claim-evidence table</caption>
+        <thead className="text-xs uppercase tracking-wider text-muted"><tr>
+          <th scope="col" className="px-4 py-2">Claim</th><th scope="col" className="px-3 py-2">Verdict</th>
+          {cols.map((c) => <th key={c.n} scope="col" className="px-3 py-2 font-medium normal-case" title={`${c.filename}, p. ${c.page}`}>[{c.n}]</th>)}
+        </tr></thead>
+        <tbody className="divide-y divide-line">{claims.map((c, i) => (
+          <tr key={i} className="align-top">
+            <th scope="row" className="max-w-md px-4 py-2 font-normal">{c.text.replace(/\[\d+\]/g, "")}</th>
+            <td className="px-3 py-2"><Badge className={cx("capitalize", VERDICT[c.verdict])}>{c.verdict}</Badge></td>
+            {cols.map((s) => { const st = c.stances?.find((x) => x.citation === s.n)?.stance; return (
+              <td key={s.n} className={cx("px-3 py-2", st && STANCE[st].cls)}>
+                {st ? <span><span aria-hidden>{STANCE[st].mark} </span>{STANCE[st].label}</span> : c.citations.includes(s.n) ? <span className="text-muted">Cited</span> : null}</td>); })}
+          </tr>))}</tbody>
+      </table>
+      <p className="border-t border-line px-4 py-2 text-xs text-muted">Columns are the numbered sources. Stances come from the claim verifier; a source counts as support only if every number in the claim appears in its passage.</p>
+    </Card>
+  );
 }

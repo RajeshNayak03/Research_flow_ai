@@ -108,7 +108,9 @@ export interface Citation {
   char_start: number | null; char_end: number | null;
 }
 export type Verdict = "supported" | "partial" | "contradicted" | "unsupported" | "unverified";
-export interface Claim { text: string; verdict: Verdict; reason: string; citations: number[] }
+export type Stance = "supports" | "contradicts" | "neutral";
+/** stances: how each cited passage relates to the claim (absent when the verifier didn't say). */
+export interface Claim { text: string; verdict: Verdict; reason: string; citations: number[]; stances?: { citation: number; stance: Stance }[] }
 /** Sources that disagree; each side points at a numbered citation. */
 export interface Contradiction { topic: string; sides: { citation: number; position: string }[] }
 export type FactVerdict = "supported" | "contradicted" | "mixed" | "insufficient";
@@ -216,8 +218,14 @@ export const exportUrl = (runId: string, format: ExportFormat, style: "apa" | "i
 // ---------- reference library ----------
 export interface Reference {
   document_id: string; title: string; kind: string; source: DocSource | null; reference: string;
-  missing: string[]; cited_in: number; duplicate_of: string | null;
+  missing: string[]; cited_in: number; duplicate_of: string | null; duplicate_reason: string | null; integrity: Integrity | null;
 }
+/** Crossref notices recorded against a source's DOI (publisher or Retraction Watch). */
+export interface Integrity {
+  status?: "running"; checked_at?: string; error?: string;
+  updates?: { kind: "retraction" | "correction" | "concern" | "other"; label: string; source: string; notice_doi: string | null; date: string | null }[];
+}
+export const checkRetractions = (projectId: string) => req<{ started: number }>(`/projects/${projectId}/integrity`, { method: "POST" });
 export const getReferences = async (projectId: string, style: "apa" | "ieee") =>
   (await req<{ items: Reference[] }>(`/projects/${projectId}/references?style=${style}`)).items;
 export const referencesExportUrl = (projectId: string, format: "bib" | "ris") => `${BASE}/projects/${projectId}/references/export?format=${format}`;
@@ -234,6 +242,37 @@ export const getEvidenceTable = async (projectId: string): Promise<TableRow[]> =
     .map((d) => ({ doc: toDoc(d), extraction: d.extraction }));
 export const extractTable = (projectId: string, redo = false) =>
   req<{ started: number }>(`/projects/${projectId}/evidence-table`, { method: "POST", body: JSON.stringify({ redo }) });
+
+// ---------- literature review: screening, themes and gaps ----------
+export interface Passage { evidence_id: string; doc_id: string; title: string; page: number; text: string; char_start?: number | null; char_end?: number | null }
+export type Decision = "include" | "exclude" | "unsure";
+export interface Screening {
+  decision: Decision | null; criterion?: string; reason?: string; by?: "model" | "user"; status?: "running" | "failed";
+  error?: string; evidence?: Passage | null; model?: Screening | null;
+}
+export interface Criteria { inclusion: string[]; exclusion: string[] }
+export interface Prisma {
+  identified: number; identified_by: { databases: number; web: number; uploads: number }; not_retrieved: number; duplicates: number;
+  screened: number; excluded: number; excluded_by: Record<string, number>; included: number; unsure: number; not_screened: number;
+}
+export interface ScreenItem { doc: RealDoc; screening: Screening | null; duplicate_of: string | null; duplicate_reason: string | null }
+export const getScreening = async (projectId: string) => {
+  const r = await req<{ criteria: Criteria | null; prisma: Prisma; items: (ApiDoc & Omit<ScreenItem, "doc">)[] }>(`/projects/${projectId}/screening`);
+  return { criteria: r.criteria, prisma: r.prisma, items: r.items.map((d) => ({ doc: toDoc(d), screening: d.screening, duplicate_of: d.duplicate_of, duplicate_reason: d.duplicate_reason })) };
+};
+export const setCriteria = (projectId: string, c: Criteria) => req<Criteria>(`/projects/${projectId}/criteria`, { method: "PUT", body: JSON.stringify(c) });
+export const startScreening = (projectId: string, redo = false) =>
+  req<{ started: number }>(`/projects/${projectId}/screening`, { method: "POST", body: JSON.stringify({ redo }) });
+export const decideScreening = (docId: string, decision: Decision | null, reason = "") =>
+  req<{ screening: Screening | null }>(`/documents/${docId}/screening`, { method: "PATCH", body: JSON.stringify({ decision, reason }) });
+export interface Review {
+  status: "running" | "done" | "failed"; error?: string; sources?: number; built_at?: string;
+  themes?: { name: string; summary: string; evidence_ids: string[] }[];
+  gaps?: { gap: string; why: string; themes: number[] }[];
+  evidence?: Passage[];
+}
+export const getReview = async (projectId: string) => (await req<{ review: Review | null }>(`/projects/${projectId}/review`)).review;
+export const startReview = (projectId: string) => req<{ review: Review }>(`/projects/${projectId}/review`, { method: "POST", body: JSON.stringify({}) });
 
 // ---------- usage ----------
 export interface UsageInfo {

@@ -127,3 +127,30 @@ reranking are always local. Every model attempt is written to the Usage table th
   reference, missing: ["authors"|"year"|"DOI or link"], cited_in: n completed runs, duplicate_of: document_id | null}]}` for
   every ready document. `duplicate_of` points at an earlier source with the same DOI or normalized title (for example an upload
   also found online). `GET /projects/{pid}/references/export?format=bib|ris` → the whole library as a file.
+
+## Literature review (workflow §9, §10)
+- **Screening.** `PUT /projects/{pid}/criteria` `{inclusion: [text] (1-20), exclusion: [text]}` saves the criteria and clears
+  the model's earlier decisions (yours stay). `POST /projects/{pid}/screening` `{redo: false}` → 202 `{started}` screens every
+  non-duplicate source in the background (409 without criteria); it never overwrites your decisions. `PATCH
+  /documents/{did}/screening` `{decision: include|exclude|unsure|null, reason}` sets (or with `null` clears) your decision.
+  `GET /projects/{pid}/screening` → `{criteria, prisma, items: [document + {screening: null | {decision, criterion, reason,
+  evidence: passage | null, by: model|user, status?: running|failed, model?: the model's earlier decision}, duplicate_of,
+  duplicate_reason}]}`. A model decision becomes `unsure` unless it cites a passage it was shown and, for `exclude`, names one
+  of the exclusion criteria. `prisma`: `{identified, identified_by: {databases, web, uploads}, not_retrieved, duplicates,
+  screened, excluded, excluded_by: {criterion: n}, included, unsure, not_screened}`.
+- **Themes and gaps.** `POST /projects/{pid}/review` `{document_ids?}` → 202 (409 while running or with fewer than two
+  sources). Uses the included sources once any are included, else every non-duplicate source. Passages (3 per source) are
+  grouped by embedding; the model names each group and suggests gaps. `GET /projects/{pid}/review` → `{review: null |
+  {status: running|done|failed, sources, themes: [{name, summary, evidence_ids}], gaps: [{gap, why, themes: [n]}], evidence:
+  [passage], built_at}}`. Only groups spanning two or more sources are themes; a summary citing a passage outside its group
+  loses that citation.
+- **Retraction checks.** `POST /projects/{pid}/integrity` → 202 `{started}` asks Crossref about every source with a DOI
+  (publisher notices and Retraction Watch; only the DOI is sent). References gain `integrity: null | {status: running} |
+  {checked_at, updates: [{kind: retraction|correction|concern|other, label, source, notice_doi, date}]} | {checked_at,
+  error}`. Runs citing a retracted source, or one under an expression of concern, list it under `limitations`.
+- **Claim-evidence table.** Each claim in a run result has `stances: [{citation, stance: supports|contradicts|neutral}]` for the
+  passages it cites (a passage missing a number from the claim never counts as support). The Markdown, HTML, PDF and DOCX
+  exports list them after each claim check.
+- **Duplicates.** References gain `duplicate_reason`: "Same DOI", "Same arXiv paper (another version)", "Same title", "Same
+  link" or "Nearly the same title" (90% similar). Identical files are refused at upload, and discovery skips a paper already in
+  the project by DOI, arXiv id or title.

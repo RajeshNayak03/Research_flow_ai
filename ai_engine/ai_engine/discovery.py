@@ -35,11 +35,17 @@ def clean(text: str) -> str:
     return _INJECTION.sub("[removed instruction-like text]", _CTRL.sub(" ", text or ""))
 
 
+_ARXIV = re.compile(r"(?:arxiv\.org/(?:abs|pdf)/|10\.48550/arxiv\.)(\d{4}\.\d{4,5})(?:v\d+)?", re.I)
+
+
 def keys(r: dict) -> set[str]:
-    """Identity of a work: DOI and normalized title (a preprint and its journal version share the title)."""
+    """Identity of a work: DOI, arXiv id without its version (v1 and v2 are one paper) and normalized title (a
+    preprint and its journal version share the title)."""
     out = set()
     if r.get("doi"):
         out.add("doi:" + r["doi"].lower())
+    if m := _ARXIV.search(f"{r.get('doi') or ''} {r.get('url') or ''}"):
+        out.add("arxiv:" + m.group(1))
     if r.get("title") and len(t := re.sub(r"\W+", "", r["title"].lower())) >= 12:
         out.add("title:" + t)
     if not out and r.get("url"):

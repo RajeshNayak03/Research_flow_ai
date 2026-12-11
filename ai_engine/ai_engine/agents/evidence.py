@@ -36,7 +36,8 @@ FIELDS = {  # field -> retrieval query used to find the passages it is extracted
 }
 _EXTRACT = """From these passages of one paper, extract: method (methodology), dataset, sample_size, results
 (key findings with numbers if given) and limitations. Use only what the passages say; use null when they don't
-say it. Cite the passage each value comes from. {note}
+say it. Limitations are weaknesses of this paper's own work, not the problems of earlier work it sets out to fix.
+Cite the passage each value comes from. {note}
 Return JSON: {{"method": {{"value": "<short>", "evidence_id": "E1"}} or null, "dataset": ..., "sample_size": ...,
 "results": ..., "limitations": ...}}
 

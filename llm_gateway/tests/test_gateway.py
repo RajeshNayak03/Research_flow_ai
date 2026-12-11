@@ -109,3 +109,11 @@ def test_structured_retries_once_on_bad_json(calls):
     calls.behaviour[config.CLOUD_MODEL] = ['{"steps": "nope"}', '```json\n{"steps": ["a", "b"]}\n```']
     assert llm_gateway.structured([], Plan).steps == ["a", "b"]
     assert calls[0][1]["response_format"] == {"type": "json_object"}
+
+
+def test_json_replies_are_length_capped():
+    from llm_gateway import config, gateway
+    local = gateway.Target("local", config.LOCAL_MODEL)
+    assert gateway._kwargs(local, True, None)["max_tokens"] == config.JSON_MAX_TOKENS
+    assert gateway._kwargs(local, True, 300)["max_tokens"] == 300
+    assert "max_tokens" not in gateway._kwargs(local, False, None)  # free-text answers keep their full length

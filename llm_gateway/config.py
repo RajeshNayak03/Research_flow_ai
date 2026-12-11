@@ -19,3 +19,5 @@ LOCAL_NUM_CTX = int(os.getenv("LOCAL_NUM_CTX", "8192"))
 CLOUD_TIMEOUT = float(os.getenv("CLOUD_TIMEOUT", "20"))
 LOCAL_TIMEOUT = float(os.getenv("LOCAL_TIMEOUT", "180"))  # Qwen 8B on a 6 GB laptop GPU is slow on long prompts
 CLOUD_RETRIES = int(os.getenv("CLOUD_RETRIES", "1"))  # 2 tries x 20s: an overloaded Gemini falls back to Qwen in ~40s
+# Cap on a JSON reply's length: a local model can loop on JSON output forever (one ran past 12k tokens on 2026-12-11)
+JSON_MAX_TOKENS = int(os.getenv("JSON_MAX_TOKENS", "2048"))

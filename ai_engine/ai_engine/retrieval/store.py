@@ -93,6 +93,19 @@ class Store:
             out = [p for p in out if p["doc_id"] in doc_ids]
         return out[:limit]
 
+    def passages(self, project_id: str, doc_ids=None) -> list[dict]:
+        """Every indexed passage of a project (or of some of its documents), each document in reading order."""
+        _, payloads = self._project_bm25(project_id)
+        return sorted((p for p in payloads if not doc_ids or p["doc_id"] in doc_ids), key=lambda p: (p["doc_id"], p["chunk"]))
+
+    def points(self, project_id: str, ids: list[str], doc_ids=None) -> list[dict]:
+        """Passages by id, in the given order, limited to the project (and documents) like every other read."""
+        if not ids:
+            return []
+        got = {str(p.id): dict(p.payload, id=str(p.id)) for p in self.client.retrieve(self.collection, ids, with_payload=True)}
+        return [got[i] for i in ids if i in got and got[i]["project_id"] == project_id
+                and (not doc_ids or got[i]["doc_id"] in doc_ids)]
+
     def _project_bm25(self, project_id: str):
         # shortcut: BM25 is rebuilt in memory per project after each change; fine for a few
         # thousand chunks. Move to Qdrant sparse vectors (IDF modifier) if projects grow large.

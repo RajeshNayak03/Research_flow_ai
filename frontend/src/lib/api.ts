@@ -235,6 +235,53 @@ export const getEvidenceTable = async (projectId: string): Promise<TableRow[]> =
 export const extractTable = (projectId: string, redo = false) =>
   req<{ started: number }>(`/projects/${projectId}/evidence-table`, { method: "POST", body: JSON.stringify({ redo }) });
 
+// ---------- knowledge graph (entities and relations extracted from the project's documents) ----------
+export interface GraphStatus { status: "running" | "done" | "failed"; done?: number; total?: number; error?: string; built_at?: string }
+export interface GraphEntity { id: string; name: string; type: string; mentions: number; degree: number }
+export interface GraphRelation {
+  id: string; source: string; target: string; label: string; document_id: string; filename: string; page: number;
+  passage: string; char_start: number | null; char_end: number | null; verified: false;
+}
+export interface KnowledgeGraph { status: GraphStatus | null; entities: GraphEntity[]; relations: GraphRelation[] }
+export const getGraph = (projectId: string) => req<KnowledgeGraph>(`/projects/${projectId}/graph`);
+export const buildGraph = (projectId: string, document_ids?: string[]) =>
+  req<{ status: GraphStatus }>(`/projects/${projectId}/graph`, { method: "POST", body: JSON.stringify({ document_ids }) });
+
+// ---------- data analysis (every number is computed by pandas/SciPy on the server) ----------
+type Cell = string | number | boolean | null;
+export interface DatasetColumn { name: string; dtype: string; kind: "numeric" | "categorical" | "datetime" | "text"; missing: number; unique: number; sample: Cell[] }
+export interface Dataset {
+  id: string; project_id: string; filename: string; kind: string; size: number; created_at: string;
+  profile: { rows: number; columns: DatasetColumn[]; duplicate_rows: number; check: { column: string; issue: string }[]; preview?: Record<string, Cell>[] };
+}
+export interface NumStat { column: string; count: number; missing: number; mean: number | null; std: number | null; min: number | null; q1: number | null; median: number | null; q3: number | null; max: number | null }
+export interface DatasetAnalysis {
+  describe: { numeric: NumStat[]; categorical: { column: string; top: { value: Cell; count: number }[] }[]; code: string };
+  correlations: { columns: string[]; pairs: { a: string; b: string; r: number | null; p: number | null; n: number }[]; note: string; code: string };
+  outliers: { columns: { column: string; low: number | null; high: number | null; count: number; rows: number[] }[]; code: string };
+}
+export interface Trend { date: string; value: string; period: string; points: { t: string; mean: number | null }[]; slope_per_year: number | null; r2: number | null; p: number | null; n: number; code: string }
+export interface TestResult {
+  kind: "ttest" | "chi2"; column: string; group: string; p: number | null; warnings: string[]; code: string;
+  t?: number | null; groups?: { group: Cell; n: number; mean: number | null; std: number | null }[];
+  chi2?: number | null; dof?: number; table?: { rows: Cell[]; cols: Cell[]; counts: number[][] };
+}
+export interface DatasetSummary { summary: string | null; rejected: boolean; unknown_numbers?: string[]; message?: string; model?: string }
+export const getDatasets = async (projectId: string) => (await req<{ items: Dataset[] }>(`/projects/${projectId}/datasets`)).items;
+export const getDataset = (id: string) => req<Dataset>(`/datasets/${id}`);
+export const uploadDataset = (projectId: string, file: File) => {
+  const form = new FormData();
+  form.append("file", file);
+  return req<Dataset>(`/projects/${projectId}/datasets`, { method: "POST", body: form });
+};
+export const deleteDataset = (id: string) => req<void>(`/datasets/${id}`, { method: "DELETE" });
+export const analyseDataset = (id: string) => req<DatasetAnalysis>(`/datasets/${id}/analysis`);
+export const datasetTrend = (id: string, date: string, value: string) =>
+  req<Trend>(`/datasets/${id}/trend?${new URLSearchParams({ date, value })}`);
+export const datasetTest = (id: string, kind: "ttest" | "chi2", column: string, group: string) =>
+  req<TestResult>(`/datasets/${id}/test?${new URLSearchParams({ kind, column, group })}`);
+export const summariseDataset = (id: string) => req<DatasetSummary>(`/datasets/${id}/summary`, { method: "POST" });
+
 // ---------- usage ----------
 export interface UsageInfo {
   today: { provider: string; kind: string; requests: number; approx_tokens: number }[];

@@ -33,10 +33,10 @@ Project: `{id, name, description, created_at, allow_cloud_for_documents (default
 | POST | /projects/{pid}/documents/upload | multipart `file`; PDF/DOCX/TXT checked by magic bytes; ≤ 25 MB; 202 document + `duplicate` flag (same SHA-256 in the project returns the existing one) |
 | GET | /projects/{pid}/documents | `{items: [document]}` |
 | GET/DELETE | /documents/{did} | DELETE removes original file, chunks and vectors |
-| GET | /documents/{did}/pages/{n} | `{document_id, page, pages, chunks: [{chunk_id, text}]}`: the page's full text (one entry) for the evidence viewer |
+| GET | /documents/{did}/pages/{n} | `{document_id, page, pages, ocr_confidence, chunks: [{chunk_id, text}]}` (`ocr_confidence` 0-100 when the page was a scanned image read with OCR, else null): the page's full text (one entry) for the evidence viewer |
 | GET | /documents/{did}/events | SSE `document.status` with the document each time status changes; ends at `ready`/`failed` |
 
-Document: `{id, project_id, filename, kind, size, status: queued|parsing|embedding|ready|failed, error, pages, chunks, created_at}`.
+Document: `{id, project_id, filename, kind, size, status: queued|parsing|embedding|ready|failed, error, pages, chunks, ocr, created_at}`. `ocr` is null unless some pages were scanned images: `{pages, mean_confidence, low_confidence_pages}` (confidence under 80 is flagged). Every citation also carries `ocr_confidence` (null for text-layer pages), and a research report lists low-confidence OCR citations under limitations.
 
 ## Chat (quick and document modes)
 `POST /chat` `{project_id, message, mode: "quick"|"document", document_ids?}` → SSE (deep research moved to `/research`, below):

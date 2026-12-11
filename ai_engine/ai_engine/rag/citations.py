@@ -44,5 +44,5 @@ def claims(text: str) -> list[dict]:
 
 def citation_list(answer: str, evidence: list[dict]) -> list[dict]:
     used = set(cited_ids(answer))
-    keep = ("evidence_id", "doc_id", "title", "page", "text", "char_start", "char_end", "score")
+    keep = ("evidence_id", "doc_id", "title", "page", "text", "char_start", "char_end", "score", "ocr_confidence")
     return [{k: e.get(k) for k in keep} for e in evidence if e["evidence_id"] in used]

@@ -14,6 +14,7 @@ class Chunk:
     text: str
     char_start: int  # offsets into the page text, for highlighting the exact passage
     char_end: int
+    ocr_confidence: float | None = None  # from the page; set when its text came from OCR
 
 
 def chunk_pages(pages: list[Page], size: int = config.CHUNK_TOKENS,
@@ -28,7 +29,7 @@ def chunk_pages(pages: list[Page], size: int = config.CHUNK_TOKENS,
         while start < len(words):
             end = min(start + size, len(words))
             a, b = words[start].start(), words[end - 1].end()
-            chunks.append(Chunk(page.number, page.text[a:b], a, b))
+            chunks.append(Chunk(page.number, page.text[a:b], a, b, page.ocr_confidence))
             if end == len(words):
                 break
             start = end - overlap

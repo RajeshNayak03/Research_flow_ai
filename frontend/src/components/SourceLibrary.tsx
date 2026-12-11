@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileUp, Link2, Trash2 } from "lucide-react";
 import { Badge, Button, Card, Modal, Skeleton, StateView, Toast, cx, inputCls } from "@/components/ui";
 import { DocStatus } from "@/components/DocStatus";
-import { deleteDocument, getDocuments, getProjects, uploadDocument, type RealDoc } from "@/lib/api";
+import { LOW_OCR, deleteDocument, getDocuments, getProjects, uploadDocument, type RealDoc } from "@/lib/api";
 import type { DocStatus as S } from "@/lib/mock-data";
 import { useToast } from "@/lib/use-toast";
 
@@ -61,7 +61,7 @@ export function SourceLibrary({ projectId, initialQuery = "" }: { projectId?: st
         {projectId ? <label className="flex min-h-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-line bg-surface px-4 text-center text-sm text-muted hover:border-primary/50 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--accent)]"
           onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); addFiles(e.dataTransfer.files); }}>
           <FileUp className="size-5" /> Drop files here or choose files
-          <span className="text-xs">PDF, DOCX, TXT · up to 25 MB · text is indexed on your computer</span>
+          <span className="text-xs">PDF (scanned ones too, via OCR), DOCX, TXT · up to 25 MB · text is indexed on your computer</span>
           <input type="file" multiple accept=".pdf,.docx,.txt,.md" className="sr-only" onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
         </label> : <Card className="p-4 text-sm text-muted">Open a project to upload files into it.</Card>}
         <Card className="flex flex-col justify-center gap-2 p-4">
@@ -99,6 +99,9 @@ export function SourceLibrary({ projectId, initialQuery = "" }: { projectId?: st
                   <td className="px-4 py-3">
                     <Link href={`/app/projects/${d.projectId}/sources/${d.id}`} className="font-medium hover:text-primary hover:underline">{d.title}</Link>
                     <p className="text-xs text-muted">{d.pageCount > 0 && `${d.pageCount} pages · `}{d.sizeKb} KB</p>
+                    {d.ocr && <p className={cx("mt-1 text-xs", d.ocr.mean_confidence < LOW_OCR ? "text-warn" : "text-muted")}>
+                      Scanned: {d.ocr.pages.length} page{d.ocr.pages.length > 1 && "s"} read with OCR, {Math.round(d.ocr.mean_confidence)}% confidence
+                      {d.ocr.low_confidence_pages.length > 0 && ` · check page ${d.ocr.low_confidence_pages.join(", ")}`}</p>}
                     {stateOf(d) === "failed" && <p className="mt-1 text-xs text-danger">{d.error}</p>}
                   </td>
                   <td className="px-4 py-3"><Badge>{d.kind.toUpperCase()}</Badge><p className="mt-1 text-xs text-muted">{d.sourceType}</p></td>

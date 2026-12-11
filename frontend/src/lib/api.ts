@@ -56,9 +56,12 @@ export interface DocSource {
   provider: string; url: string | null; doi: string | null; authors: string[]; year: number | null; venue: string | null;
   is_preprint: boolean; peer_reviewed: boolean | null; license: string | null; full_text: boolean; query: string; retrieved_at: string;
 }
-interface ApiDoc { id: string; project_id: string; filename: string; kind: "pdf" | "docx" | "txt" | "paper" | "web"; size: number; status: string; error: string; pages: number; source: DocSource | null; created_at: string }
+interface ApiDoc { id: string; project_id: string; filename: string; kind: "pdf" | "docx" | "txt" | "paper" | "web"; size: number; status: string; error: string; pages: number; source: DocSource | null; ocr: OcrInfo | null; created_at: string }
 const STATUS: Record<string, DocStatus> = { queued: "uploaded", parsing: "parsing", embedding: "indexing", ready: "ready", failed: "failed" };
-export type RealDoc = SourceDoc & { error: string; pageCount: number; source: DocSource | null };
+/** Scanned pages read with OCR; mean word confidence 0-100. Pages under LOW_OCR are worth checking against the original. */
+export interface OcrInfo { pages: number[]; mean_confidence: number; low_confidence_pages: number[] }
+export const LOW_OCR = 80;
+export type RealDoc = SourceDoc & { error: string; pageCount: number; source: DocSource | null; ocr: OcrInfo | null; ocrByPage: Record<number, number> };
 const PROVIDER: Record<string, string> = { openalex: "OpenAlex", crossref: "Crossref", arxiv: "arXiv", semantic_scholar: "Semantic Scholar", web: "Web search" };
 const sourceType = (s: DocSource): SourceDoc["sourceType"] =>
   s.provider === "web" ? "Web" : s.is_preprint ? "Preprint" : s.peer_reviewed ? "Peer-reviewed" : "Report";
@@ -69,7 +72,7 @@ const toDoc = (d: ApiDoc): RealDoc => {
     venue: s ? [s.venue, `via ${PROVIDER[s.provider] ?? s.provider}`, s.full_text ? "full text" : "abstract only"].filter(Boolean).join(" · ") : "Uploaded document",
     doi: s?.doi ?? undefined, url: s?.url ?? undefined,
     kind: d.kind, sourceType: s ? sourceType(s) : "Upload", status: STATUS[d.status] ?? "uploaded",
-    sizeKb: Math.round(d.size / 1024), addedAt: d.created_at.slice(0, 10), pages: [], error: d.error, pageCount: d.pages, source: s,
+    sizeKb: Math.round(d.size / 1024), addedAt: d.created_at.slice(0, 10), pages: [], error: d.error, pageCount: d.pages, source: s, ocr: d.ocr ?? null, ocrByPage: {},
   };
 };
 
@@ -87,7 +90,8 @@ export async function getDocument(id: string): Promise<RealDoc | null> {
   const doc = toDoc(d);
   if (d.status !== "ready") return doc;
   const pages = await Promise.all(Array.from({ length: d.pages }, (_, i) =>
-    req<{ page: number; chunks: { chunk_id: string; text: string }[] }>(`/documents/${id}/pages/${i + 1}`).catch(() => null)));
+    req<{ page: number; ocr_confidence: number | null; chunks: { chunk_id: string; text: string }[] }>(`/documents/${id}/pages/${i + 1}`).catch(() => null)));
+  for (const p of pages) if (p && p.ocr_confidence != null) doc.ocrByPage[p.page] = p.ocr_confidence;
   doc.pages = pages.filter((p) => p !== null).map((p) => ({
     n: p.page, passages: p.chunks.map((c) => ({ id: c.chunk_id, text: c.text, section: `Page ${p.page}` })),
   }));
@@ -106,6 +110,8 @@ export const deleteDocument = (id: string) => req<void>(`/documents/${id}`, { me
 export interface Citation {
   n: number; evidence_id: string; document_id: string; filename: string; page: number; passage: string;
   char_start: number | null; char_end: number | null;
+  /** Set when the passage was read from a scanned page with OCR: mean word confidence 0-100. */
+  ocr_confidence?: number | null;
 }
 export type Verdict = "supported" | "partial" | "contradicted" | "unsupported" | "unverified";
 export interface Claim { text: string; verdict: Verdict; reason: string; citations: number[] }

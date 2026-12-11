@@ -11,7 +11,7 @@ _CITE = re.compile(r"\[(E\d+(?:\s*,\s*E\d+)*)\]")
 def passage(e: dict) -> dict:
     return {"evidence_id": e["evidence_id"], "document_id": e["doc_id"], "filename": e["title"], "page": e["page"],
             "passage": e["text"], "char_start": e.get("char_start"), "char_end": e.get("char_end"),
-            "score": e.get("score")}
+            "score": e.get("score"), "ocr_confidence": e.get("ocr_confidence")}
 
 
 def renumber(answer: str, citations: list[dict], also: list[str] = ()) -> tuple[str, list[dict]]:

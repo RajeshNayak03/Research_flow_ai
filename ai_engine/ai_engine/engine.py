@@ -52,7 +52,7 @@ def delete_document(project_id: str, doc_id: str) -> None:
 
 
 def _public(p: dict) -> dict:
-    keep = ("evidence_id", "doc_id", "title", "page", "text", "char_start", "char_end", "score")
+    keep = ("evidence_id", "doc_id", "title", "page", "text", "char_start", "char_end", "score", "ocr_confidence")
     return {k: p.get(k) for k in keep if k in p}
 
 

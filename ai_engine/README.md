@@ -14,6 +14,16 @@ pip install -e ".\ai_engine[models,dev]"
 
 The first run downloads `BAAI/bge-m3` (~2.3 GB) and `BAAI/bge-reranker-v2-m3` (~2.3 GB) from Hugging Face. In fp16 they use about 2.5 GB of VRAM together, which leaves room for nothing else large; if Qwen runs on the same GPU through Ollama and memory runs out, set `RF_DEVICE=cpu` (slower ingestion, still fine for a few documents).
 
+### OCR for scanned PDFs (Tesseract)
+
+Scanned PDFs have no text layer, so they are read with [Tesseract OCR](https://github.com/tesseract-ocr/tesseract). Install the program once (the `pytesseract` Python package alone is not enough):
+
+- Windows: the installer from <https://github.com/UB-Mannheim/tesseract/wiki>. It doesn't add itself to PATH, so set `TESSERACT_CMD=C:\Program Files\Tesseract-OCR\tesseract.exe` in `backend/.env`.
+- Ubuntu/Debian: `sudo apt install tesseract-ocr`. macOS: `brew install tesseract`.
+- Other languages: install the language pack and set `RF_OCR_LANG`, e.g. `eng+deu`.
+
+Without Tesseract, text PDFs still work; a scanned one fails with a message saying to install it.
+
 ## Use
 
 ```python
@@ -25,7 +35,7 @@ ai_engine.run_research("proj1", "Compare the methods and their limitations", on_
 
 ## Pipeline
 
-1. **Ingestion** (`ingestion/`): PDF per page (PyMuPDF), DOCX and TXT/MD as page 1. Chunks of 400 words with 60 overlap that never cross a page, with character offsets in the page.
+1. **Ingestion** (`ingestion/`): PDF per page (PyMuPDF). Layout-aware: two-column pages are read column by column, tables found by PyMuPDF become Markdown rows, and a page with no text layer but an image is OCR'd with Tesseract at 300 dpi; its mean word confidence is stored with every passage from it, and pages under 80 are flagged as uncertain in the viewer, the citations and the report's limitations. DOCX is split into pages at page breaks (explicit ones and the ones Word saved from its last layout); TXT/MD is page 1. Chunks of 400 words with 60 overlap that never cross a page, with character offsets in the page.
 2. **Index** (`retrieval/store.py`): one Qdrant collection per embedding model, payload `project_id, doc_id, title, page, text, char_start, char_end`. Deterministic point ids make re-ingestion idempotent. BM25 is built per project from the same payloads.
 3. **Retrieval** (`retrieval/hybrid.py`): for each query (original + LLM rewrites), BM25 and dense top 50, fused with reciprocal rank fusion (k=60), top 20 reranked by the cross-encoder against the original question, top 8 kept. Passages under the reranker threshold are dropped so the system can say "insufficient evidence".
 4. **Answer** (`rag/`): passages labelled `[E1]..[En]`; the model must cite them; invented ids are stripped; an answer with no valid citation is returned as `uncited`, not as grounded.

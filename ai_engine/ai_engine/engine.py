@@ -150,7 +150,7 @@ def check_fact(project_id: str, claim: str, on_event: Callable[[dict], None] | N
     return {"question": claim, "status": "completed", "verdict": fc["verdict"],
             "evidence": [l for l in fc["evidence"] if l["evidence_id"] in used],
             "citations": [_public(e) for e in evidence if e["evidence_id"] in used],
-            "limitations": limitations, "model": None}
+            "limitations": limitations, "model": fc.get("model")}
 
 
 def extract_paper(project_id: str, doc_id: str, title: str, allow_cloud: bool = False) -> dict:

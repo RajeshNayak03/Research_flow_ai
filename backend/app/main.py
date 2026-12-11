@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session as DB
 
 from . import config  # first: puts ai_engine and the repo root on sys.path
 import ai_engine
+from ai_engine import discovery
 from ai_engine.discovery import ACADEMIC
 import llm_gateway.config as gw
 
@@ -654,6 +655,44 @@ def get_table(pid: str, user: User = Depends(current_user), db: DB = Depends(get
     own_project(db, user, pid)
     ds = db.query(Document).filter_by(project_id=pid, status="ready").order_by(Document.created_at).all()
     return {"items": [doc_out(d) | {"extraction": d.extraction} for d in ds]}
+
+
+# ---------- reference library (MS §5.9, API §9 /projects/{pid}/references) ----------
+def _library(db: DB, pid: str) -> list[Document]:
+    return db.query(Document).filter_by(project_id=pid, status="ready").order_by(Document.created_at).all()
+
+
+@api.get("/projects/{pid}/references")
+def references(pid: str, style: Literal["apa", "ieee"] = "apa", user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """Every processed source of the project as a formatted reference, with missing metadata, how many completed
+    runs cite it, and possible duplicates (same DOI or title, e.g. an upload that was also found online)."""
+    own_project(db, user, pid)
+    docs = _library(db, pid)
+    cited: dict[str, int] = {}
+    for (res,) in db.query(ResearchRun.result).filter_by(project_id=pid, status="completed"):
+        for did in {c["document_id"] for c in (res or {}).get("citations", [])}:
+            cited[did] = cited.get(did, 0) + 1
+    ident = {d.id: discovery.keys({"doi": (d.source or {}).get("doi"), "url": (d.source or {}).get("url"),
+                             "title": d.filename if d.source else d.filename.rsplit(".", 1)[0]})
+             for d in docs}
+    out = []
+    for i, d in enumerate(docs):
+        dup = next((o.id for o in docs[:i] if ident[o.id] & ident[d.id]), None)
+        out.append({"document_id": d.id, "title": d.filename, "kind": d.kind, "source": d.source,
+                    "reference": export.reference({"document_id": d.id, "filename": d.filename}, d, style),
+                    "missing": export.missing(d), "cited_in": cited.get(d.id, 0), "duplicate_of": dup})
+    return {"items": out}
+
+
+@api.get("/projects/{pid}/references/export")
+def export_references(pid: str, format: Literal["bib", "ris"] = "bib", user: User = Depends(current_user),
+                      db: DB = Depends(get_db)):
+    p = own_project(db, user, pid)
+    docs = {d.id: d for d in _library(db, pid)}
+    cites = [{"document_id": d.id, "filename": d.filename} for d in docs.values()]
+    data = (export.bibtex if format == "bib" else export.ris)(cites, docs).encode()
+    return Response(data, media_type=export.MEDIA[format],
+                    headers={"Content-Disposition": f'attachment; filename="{export.filename(p.name, format)}"'})
 
 
 # ---------- report export (MS §5.15, API §11) ----------

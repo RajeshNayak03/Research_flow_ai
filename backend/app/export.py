@@ -47,30 +47,38 @@ def _meta(c: dict, doc) -> dict:
             "uploaded": not s}
 
 
+def _end(title: str) -> str:
+    """Title followed by a period, without doubling end punctuation ("Large ...." or "Why?.")."""
+    return title if title.rstrip().endswith((".", "?", "!")) else title + "."
+
+
 def reference(c: dict, doc, style: str) -> str:
-    """One numbered entry per cited passage, so [n] in the text points at an exact page."""
-    m, page = _meta(c, doc), f"p. {c['page']}"
+    """In a report: one numbered entry per cited passage (c has n and page), so [n] points at an exact page.
+    In the reference library: c without n or page, one entry per document."""
+    m = _meta(c, doc)
+    page = f"p. {c['page']}" if c.get("page") else ""
     link = f"https://doi.org/{m['doi']}" if m["doi"] else m["url"]
     if style == "ieee":
-        parts = [_ieee_authors(m["authors"]) + ","] if m["authors"] else []
-        parts.append(f"“{m['title']},”")
-        if m["uploaded"]:
-            parts.append("uploaded document,")
-        elif m["venue"]:
-            parts.append(f"{m['venue']},")
-        if m["year"]:
-            parts.append(f"{m['year']},")
-        parts.append(page + ".")
+        tail = ", ".join(str(x) for x in ["uploaded document" if m["uploaded"] else m["venue"], m["year"], page] if x)
+        out = (_ieee_authors(m["authors"]) + ", " if m["authors"] else "") + \
+            (f"\u201c{m['title']},\u201d {tail}." if tail else f"\u201c{m['title']}.\u201d")
         if m["doi"]:
-            parts.append(f"doi: {m['doi']}.")
+            out += f" doi: {m['doi']}."
         elif m["url"]:
-            parts.append(f"[Online]. Available: {m['url']}")
-        return f"[{c['n']}] " + " ".join(parts)
+            out += f" [Online]. Available: {m['url']}"
+        return (f"[{c['n']}] " if c.get("n") else "") + out
     # APA 7
     year = f"({m['year']})" if m["year"] else "(n.d.)"
-    head = f"{_apa_authors(m['authors'])} {year}. {m['title']}." if m["authors"] else f"{m['title']}. {year}."
+    head = f"{_apa_authors(m['authors'])} {year}. {_end(m['title'])}" if m["authors"] else f"{_end(m['title'])} {year}."
     tail = " [Uploaded document]." if m["uploaded"] else f" {m['venue']}." if m["venue"] else ""
-    return f"{c['n']}. {head}{tail}{' ' + link if link else ''} ({page})"
+    return (f"{c['n']}. " if c.get("n") else "") + f"{head}{tail}{' ' + link if link else ''}" + (f" ({page})" if page else "")
+
+
+def missing(doc) -> list[str]:
+    """Metadata a reference lacks, shown in the reference library (never filled in by guessing)."""
+    s = doc.source or {}
+    return [name for name, ok in [("authors", s.get("authors")), ("year", s.get("year")),
+                                  ("DOI or link", s.get("doi") or s.get("url"))] if not ok]
 
 
 def _sources(cites: list[dict], docs: dict) -> list[tuple[dict, object]]:
@@ -103,7 +111,9 @@ def bibtex(cites: list[dict], docs: dict) -> str:
         fields = [("title", m["title"]), ("author", " and ".join(m["authors"]) or None), ("year", m["year"]),
                   ("journal" if article else "howpublished", m["venue"]), ("doi", m["doi"]), ("url", m["url"]),
                   ("note", "Preprint" if m["preprint"] else "Uploaded document" if m["uploaded"] else None)]
-        body = ",\n".join(f"  {k} = {{{_bib_escape(v)}}}" for k, v in fields if v)
+        # doi and url are verbatim: escaping "_" would break the link
+        body = ",\n".join(f"  {k} = {{{_bib_escape(v) if k not in ('doi', 'url') else re.sub(r'[{}]', '', str(v))}}}"
+                           for k, v in fields if v)
         entries.append(f"@{'article' if article else 'misc'}{{{key},\n{body}\n}}")
     return "\n\n".join(entries) + "\n"
 
@@ -132,7 +142,7 @@ def blocks(run, docs: dict, style: str) -> list[tuple[str, str]]:
 
     b.append(("h2", "Methodology"))
     providers = [PROVIDER.get(p, p) for p in opts.get("providers") or []]
-    b.append(("p", "Sources searched: " + ", ".join(["documents in this project", *providers]) + "."))
+    b.append(("p", "Sources searched: " + ", ".join(["sources already in this project", *providers]) + "."))
     f = opts.get("filters") or {}
     limits = [x for x in [
         f.get("year_from") and f"published from {f['year_from']}", f.get("year_to") and f"up to {f['year_to']}",
@@ -169,7 +179,13 @@ def blocks(run, docs: dict, style: str) -> list[tuple[str, str]]:
         b += [("li", x) for x in res["limitations"]]
     if res.get("citations"):
         b.append(("h2", f"References ({'IEEE' if style == 'ieee' else 'APA'})"))
-        b += [("p", reference(c, docs.get(c["document_id"]), style)) for c in res["citations"]]
+        first: dict[str, int] = {}  # one full reference per source; later passages of it point back
+        for c in res["citations"]:
+            if c["document_id"] in first:
+                b.append(("p", f"{'[%d]' % c['n'] if style == 'ieee' else '%d.' % c['n']} See [{first[c['document_id']]}], p. {c['page']}."))
+            else:
+                first[c["document_id"]] = c["n"]
+                b.append(("p", reference(c, docs.get(c["document_id"]), style)))
     return b
 
 

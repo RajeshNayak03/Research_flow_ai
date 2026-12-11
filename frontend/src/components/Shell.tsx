@@ -20,10 +20,10 @@ const NAV: { group: string; items: { href: string; label: string; icon: ReactNod
     { href: "/app/projects", label: "Projects", icon: <FolderKanban /> },
     { href: "/app/library", label: "Library", icon: <FileText /> },
     { href: "/app/reports", label: "Reports", icon: <ScrollText /> },
-  ] },
-  { group: "Preview modules", items: [
     { href: "/app/literature", label: "Literature review", icon: <LibraryBig /> },
     { href: "/app/citations", label: "Citation manager", icon: <BookMarked /> },
+  ] },
+  { group: "Preview modules", items: [
     { href: "/app/graph", label: "Knowledge graph", icon: <Network /> },
     { href: "/app/data", label: "Data analysis", icon: <BarChart3 /> },
   ] },

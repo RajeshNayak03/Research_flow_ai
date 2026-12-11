@@ -13,8 +13,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # CPU-only torch: the default PyPI wheel pulls ~3 GB of CUDA libraries CI never uses.
-  TORCH_INDEX: https://download.pytorch.org/whl/cpu
+  # CPU-only torch: the default PyPI wheel pulls ~3 GB of CUDA libraries CI never uses. An extra index, not
+  # --index-url, so torch's own dependencies (filelock, ...) still come from PyPI at their patched versions.
+  PIP_EXTRA_INDEX_URL: https://download.pytorch.org/whl/cpu
 
 jobs:
   python:
@@ -31,8 +32,9 @@ jobs:
             llm_gateway/requirements.txt
       - name: Install
         run: |
-          pip install torch --index-url "$TORCH_INDEX"
+          pip install -U pip setuptools
           pip install -r backend/requirements.txt -r llm_gateway/requirements.txt ruff==0.17.7 pip-audit
+          python -c "import torch; assert torch.version.cuda is None, 'CUDA torch installed'"
       - name: Ruff (errors and pyflakes; style rules are not enforced)
         run: ruff check . --select E9,F --config "lint.per-file-ignores = {'__init__.py' = ['F401']}"
       - name: ai_engine tests
@@ -64,8 +66,9 @@ jobs:
           cache-dependency-path: ai_engine/pyproject.toml
       - name: Install
         run: |
-          pip install torch --index-url "$TORCH_INDEX"
+          pip install -U pip setuptools
           pip install -e "ai_engine[models,dev]"
+          python -c "import torch; assert torch.version.cuda is None, 'CUDA torch installed'"
       - name: Cache BGE-M3
         uses: actions/cache@v6
         with:

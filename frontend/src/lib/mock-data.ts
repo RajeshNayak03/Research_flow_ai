@@ -208,31 +208,3 @@ export const USAGE = [
   { day: "Dec 9", quick: 8, deep: 2, tokens: 35 },
   { day: "Dec 10", quick: 5, deep: 1, tokens: 16 },
 ];
-
-export const GRAPH = {
-  nodes: [
-    { id: "t-rag", label: "Retrieval-augmented generation", type: "concept" },
-    { id: "t-ft", label: "Fine-tuning", type: "concept" },
-    { id: "t-clin", label: "Clinical QA", type: "concept" },
-    { id: "d-1", label: "Varma et al. 2025", type: "paper" },
-    { id: "d-2", label: "Haddad & Pereira 2024", type: "paper" },
-    { id: "a-varma", label: "A. Varma", type: "author" },
-    { id: "a-haddad", label: "M. Haddad", type: "author" },
-    { id: "f-fresh", label: "Handles guideline updates", type: "finding" },
-    { id: "f-format", label: "Better formatting", type: "finding" },
-    { id: "o-hosp", label: "Sample University Hospital", type: "organization" },
-  ],
-  edges: [
-    { source: "d-1", target: "t-rag", label: "evaluates", evidence: "d-1-p1-a" },
-    { source: "d-1", target: "t-ft", label: "evaluates", evidence: "d-1-p1-a" },
-    { source: "d-1", target: "t-clin", label: "studies", evidence: "d-1-p1-a" },
-    { source: "d-2", target: "t-ft", label: "evaluates", evidence: "d-2-p2-a" },
-    { source: "a-varma", target: "d-1", label: "wrote", evidence: "d-1-p1-a" },
-    { source: "a-haddad", target: "d-2", label: "wrote", evidence: "d-2-p2-a" },
-    { source: "d-1", target: "f-fresh", label: "reports", evidence: "d-1-p4-a" },
-    { source: "d-2", target: "f-format", label: "reports", evidence: "d-2-p2-a" },
-    { source: "f-fresh", target: "t-rag", label: "about", evidence: "d-1-p4-a" },
-    { source: "f-format", target: "t-ft", label: "about", evidence: "d-2-p2-a" },
-    { source: "a-varma", target: "o-hosp", label: "affiliated with", evidence: "d-1-p1-a" },
-  ],
-};

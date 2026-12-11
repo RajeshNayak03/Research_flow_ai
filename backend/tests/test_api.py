@@ -322,3 +322,67 @@ def test_old_database_gets_new_columns(tmp_path):
 
 def test_claims_use_the_answers_citation_numbers():
     assert rag.number_claim("Both discuss it [E3, E1].", {"E1": 2, "E3": 1}) == "Both discuss it [1][2]."
+
+
+def test_knowledge_graph_is_built_from_passages_and_feeds_retrieval(client, fake):
+    import time
+    signup(client)
+    pid = project(client)
+    did = upload(client, pid).json()["id"]
+    fake.model.graph = {"entities": [{"name": "Transformers", "type": "method"}, {"name": "self attention", "type": "concept"}],
+                        "relations": [{"source": "Transformers", "target": "self attention", "label": "rely on", "passage": "P2"}]}
+    assert client.post(f"/api/v1/projects/{pid}/graph", json={}).status_code == 202
+    for _ in range(100):
+        g = client.get(f"/api/v1/projects/{pid}/graph").json()
+        if g["status"]["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert g["status"]["status"] == "done", g
+    (rel,) = g["relations"]
+    assert rel["label"] == "rely on" and rel["document_id"] == did and rel["page"] == 2 and rel["verified"] is False
+    assert {e["name"] for e in g["entities"]} == {"Transformers", "self attention"}
+    from app.main import _graph_lookup
+    assert _graph_lookup(pid)("how do transformers work") != []  # graph passages join keyword and vector search
+    client.delete(f"/api/v1/documents/{did}")
+    assert client.get(f"/api/v1/projects/{pid}/graph").json()["relations"] == []  # edges go with their document
+
+
+def test_dataset_upload_profile_statistics_and_tests(client, fake):
+    signup(client)
+    pid = project(client)
+    csv = ("region,date,adoption,hours,group\n" + "\n".join(
+        f"R{i % 5},2024-{i % 12 + 1:02d}-01,{20 + i},{5 + (i * 7) % 11},{'a' if i % 2 else 'b'}" for i in range(40)) + "\nR1,2024-01-01,,3,a\n").encode()
+    d = client.post(f"/api/v1/projects/{pid}/datasets", files={"file": ("survey.csv", csv)}).json()
+    prof = d["profile"]
+    kinds = {c["name"]: c["kind"] for c in prof["columns"]}
+    assert prof["rows"] == 41 and kinds["date"] == "datetime" and kinds["adoption"] == "numeric"
+    assert next(c for c in prof["columns"] if c["name"] == "adoption")["missing"] == 1 and len(prof["preview"]) == 20
+    a = client.get(f"/api/v1/datasets/{d['id']}/analysis").json()
+    adoption = next(x for x in a["describe"]["numeric"] if x["column"] == "adoption")
+    assert adoption["count"] == 40 and adoption["mean"] == 39.5 and adoption["median"] == 39.5  # 20..59
+    assert a["correlations"]["pairs"] and "pearsonr" in a["correlations"]["code"]
+    t = client.get(f"/api/v1/datasets/{d['id']}/trend", params={"date": "date", "value": "adoption"}).json()
+    assert t["period"] == "month" and t["points"] and "linregress" in t["code"]
+    tt = client.get(f"/api/v1/datasets/{d['id']}/test", params={"kind": "ttest", "column": "adoption", "group": "group"}).json()
+    assert {g["group"] for g in tt["groups"]} == {"a", "b"} and 0 <= tt["p"] <= 1
+    assert client.get(f"/api/v1/datasets/{d['id']}/test", params={"kind": "ttest", "column": "adoption", "group": "region"}).status_code == 422
+    chi = client.get(f"/api/v1/datasets/{d['id']}/test", params={"kind": "chi2", "column": "region", "group": "group"}).json()
+    assert chi["dof"] == 4
+    assert client.post(f"/api/v1/projects/{pid}/datasets", files={"file": ("x.csv", b"")}).status_code == 422
+    assert client.post(f"/api/v1/projects/{pid}/datasets", files={"file": ("x.exe", b"MZ")}).status_code == 415
+    client.post("/api/v1/auth/logout")
+    signup(client, "b@x.com")
+    assert client.get(f"/api/v1/datasets/{d['id']}/analysis").status_code == 404
+
+
+def test_dataset_summary_with_invented_numbers_is_rejected(client, fake):
+    signup(client)
+    pid = project(client)
+    d = client.post(f"/api/v1/projects/{pid}/datasets", files={"file": ("s.csv", b"x,y\n1,2\n2,4\n3,6\n4,8\n")}).json()
+    fake.model.answer_text = "The data has 4 rows and x averages 2.5."
+    r = client.post(f"/api/v1/datasets/{d['id']}/summary").json()
+    assert r["rejected"] is False and "2.5" in r["summary"]
+    assert fake.model.calls[-1]["route"] == ["local"]  # dataset values are private
+    fake.model.answer_text = "x averages 7.3 across 4 rows."
+    r = client.post(f"/api/v1/datasets/{d['id']}/summary").json()
+    assert r["rejected"] is True and r["unknown_numbers"] == ["7.3"]

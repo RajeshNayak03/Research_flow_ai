@@ -3,7 +3,7 @@ import threading
 from typing import Callable, Iterator
 
 from . import config
-from .agents import evidence as checks
+from .agents import evidence as checks, graph as kg
 from .agents.research import MAX_EVIDENCE, Cancelled, build_graph, propose_plan, report
 from .ingestion import IngestError, chunk_pages, parse
 from .rag.answer import generate, relevant
@@ -73,11 +73,11 @@ def answer(project_id: str, question: str, allow_cloud: bool = False,
 
 
 def answer_stream(project_id: str, question: str, allow_cloud: bool = False,
-                  doc_ids: list[str] | None = None) -> Iterator[dict]:
+                  doc_ids: list[str] | None = None, graph=None) -> Iterator[dict]:
     """Event generator for SSE: evidence, model, delta, done."""
     store, reranker = _engine()
     evidence = label(relevant(hybrid_search(store, reranker, project_id, rewrite_query(question),
-                                            doc_ids=doc_ids)))
+                                            doc_ids=doc_ids, graph=graph)))
     yield {"type": "evidence", "items": [_public(e) for e in evidence]}
     result = generate(question, evidence, allow_cloud)
     yield {"type": "model", **(result["model"] or {})}
@@ -96,16 +96,16 @@ def plan_research(question: str) -> list[str]:
 def run_research(project_id: str, question: str, on_event: Callable[[dict], None] | None = None,
                  max_loops: int = 2, allow_cloud: bool = False, doc_ids: list[str] | None = None,
                  subquestions: list[str] | None = None, cancel=None,
-                 discover: Callable[[str], dict] | None = None) -> dict:
+                 discover: Callable[[str], dict] | None = None, graph=None) -> dict:
     """Deep research: plan (or use the approved subquestions), retrieve per sub-question, synthesize,
     verify claims, retry weak claims (bounded). cancel: a threading.Event; raises Cancelled once set.
     discover(query) -> {"doc_ids", "titles", "counts", "errors"}: optional source-discovery tool that ingests
     papers/web results for a query into this project before retrieval (see backend/app/discover.py)."""
     store, reranker = _engine()
     emit = on_event or (lambda e: None)
-    graph = build_graph(store, reranker, emit, cancel, discover)
+    flow = build_graph(store, reranker, emit, cancel, discover, graph)
     # recursion_limit backs up max_loops: 6 nodes per loop plus slack.
-    state = graph.invoke({"project_id": project_id, "question": question, "doc_ids": doc_ids,
+    state = flow.invoke({"project_id": project_id, "question": question, "doc_ids": doc_ids,
                           "allow_cloud": allow_cloud, "max_loops": max_loops, "subquestions": subquestions},
                          {"recursion_limit": 7 * (max_loops + 2)})
     result = report(state)
@@ -153,6 +153,16 @@ def check_fact(project_id: str, claim: str, on_event: Callable[[dict], None] | N
             "limitations": limitations, "model": fc.get("model")}
 
 
+def build_knowledge_graph(project_id: str, allow_cloud: bool = False, doc_ids: list[str] | None = None,
+                          on_progress: Callable[[int, int], None] | None = None) -> dict:
+    """Entities and relations from the project's passages (agents/graph.py). Each relation carries its passage."""
+    store, _ = _engine()
+    entities, rels = kg.extract(store.passages(project_id, doc_ids), allow_cloud, on_progress)
+    keep = ("id", "doc_id", "title", "page", "text", "char_start", "char_end")
+    return {"entities": entities, "relations": [{**{k: r[k] for k in ("source", "target", "label")},
+                                                  "passage": {k: r["passage"].get(k) for k in keep}} for r in rels]}
+
+
 def extract_paper(project_id: str, doc_id: str, title: str, allow_cloud: bool = False) -> dict:
     """Comparison-table row for one indexed document: field -> {value, evidence passage} or None."""
     store, reranker = _engine()
@@ -168,5 +178,5 @@ def extract_paper(project_id: str, doc_id: str, title: str, allow_cloud: bool = 
     return {f: v and {"value": v["value"], "evidence": _public(by_id[v["evidence_id"]])} for f, v in row.items()}
 
 
-__all__ = ["check_fact", "extract_paper", "Cancelled", "IngestError", "configure", "ingest_document", "ingest_pages", "delete_document", "search", "answer",
+__all__ = ["build_knowledge_graph", "check_fact", "extract_paper", "Cancelled", "IngestError", "configure", "ingest_document", "ingest_pages", "delete_document", "search", "answer",
            "answer_stream", "plan_research", "run_research"]

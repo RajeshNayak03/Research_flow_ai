@@ -43,6 +43,8 @@ class Project(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     # D-32: off by default, so uploaded text only ever goes to the local model.
     allow_cloud_for_documents: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Knowledge-graph build: {"status": running|done|failed, "done", "total", "error", "built_at"}; None = never built.
+    graph_status: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
@@ -105,6 +107,47 @@ class ResearchRun(Base):
     events: Mapped[list] = mapped_column(JSON, default=list)  # progress events of the current attempt, in order
     result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class GraphEntity(Base):
+    """A node of the project's knowledge graph (workflow §11 GraphRAG). key: normalised name, unique per project."""
+    __tablename__ = "graph_entities"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    key: Mapped[str] = mapped_column(String)
+    name: Mapped[str] = mapped_column(String)
+    type: Mapped[str] = mapped_column(String)
+    mentions: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class GraphRelation(Base):
+    """An edge, with the passage it was extracted from. Model extractions: unverified, never shown as fact.
+    Deleting the document deletes its edges."""
+    __tablename__ = "graph_relations"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    source_id: Mapped[str] = mapped_column(ForeignKey("graph_entities.id", ondelete="CASCADE"))
+    target_id: Mapped[str] = mapped_column(ForeignKey("graph_entities.id", ondelete="CASCADE"))
+    label: Mapped[str] = mapped_column(String)
+    document_id: Mapped[str] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), index=True)
+    chunk_id: Mapped[str] = mapped_column(String)  # index passage id, used by graph retrieval
+    page: Mapped[int] = mapped_column(Integer)
+    passage: Mapped[str] = mapped_column(Text)
+    char_start: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    char_end: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class Dataset(Base):
+    """An uploaded table for data analysis (workflow §11). The file is kept; profile is computed on upload."""
+    __tablename__ = "datasets"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    filename: Mapped[str] = mapped_column(String)
+    kind: Mapped[str] = mapped_column(String)  # csv | xlsx | json
+    size: Mapped[int] = mapped_column(Integer)
+    profile: Mapped[dict] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 

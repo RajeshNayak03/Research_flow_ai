@@ -127,3 +127,26 @@ reranking are always local. Every model attempt is written to the Usage table th
   reference, missing: ["authors"|"year"|"DOI or link"], cited_in: n completed runs, duplicate_of: document_id | null}]}` for
   every ready document. `duplicate_of` points at an earlier source with the same DOI or normalized title (for example an upload
   also found online). `GET /projects/{pid}/references/export?format=bib|ris` → the whole library as a file.
+
+## Knowledge graph and data analysis (workflow §11)
+- **Knowledge graph.** `POST /projects/{pid}/graph` `{document_ids?: [id]}` → 202 `{status}`: extracts entities (concept,
+  method, dataset, metric, organization, person, finding) and relations from the project's passages in the background, with the
+  local model unless the project allows cloud. Replaces the previous graph; 409 while one is building. A relation is kept only
+  if both entity names appear in the passage it cites. `GET /projects/{pid}/graph` → `{status: null | {status: running|done|failed,
+  done?, total?, error?, built_at?}, entities: [{id, name, type, mentions, degree}], relations: [{id, source, target, label,
+  document_id, filename, page, passage, char_start, char_end, verified: false}]}`. Deleting a document deletes its relations.
+  Chat and research runs add the graph as a third ranking in hybrid search (RRF) when the question names a graph entity.
+- **Datasets.** `POST /projects/{pid}/datasets` (multipart `file`: CSV, TSV, XLSX or JSON, up to 25 MB) → 201 dataset with
+  `profile: {rows, columns: [{name, dtype, kind: numeric|categorical|datetime|text, missing, unique, sample}], duplicate_rows,
+  check: [{column, issue}], preview: first 20 rows}`; 415 for other files, 422 if it can't be read. `GET /projects/{pid}/datasets`
+  (profiles without `preview`), `GET /datasets/{id}`, `DELETE /datasets/{id}` → 204.
+- **Analyses** (pandas and SciPy; every result carries `code` that reproduces it). `GET /datasets/{id}/analysis` →
+  `{describe: {numeric: [{column, count, missing, mean, std, min, q1, median, q3, max}], categorical: [{column, top: [{value,
+  count}]}]}, correlations: {pairs: [{a, b, r, p, n}], note}, outliers: {columns: [{column, low, high, count, rows}]}}` (Pearson on
+  complete pairs; outliers outside 1.5 × IQR). `GET /datasets/{id}/trend?date=&value=` → `{period: year|month|day, points: [{t,
+  mean}], slope_per_year, r2, p, n}`. `GET /datasets/{id}/test?kind=ttest|chi2&column=&group=` → Welch t-test `{t, p, groups}` or
+  chi-square `{chi2, p, dof, table}`, with `warnings` (small groups, non-normal values, expected counts below 5). 422 with a
+  plain message when columns don't fit the analysis.
+- **Summary.** `POST /datasets/{id}/summary` → `{summary, rejected: false, model}` written by the model from the computed numbers
+  only (rows never leave the server). If it contains any number that wasn't computed: `{summary: null, rejected: true,
+  unknown_numbers, message}`.

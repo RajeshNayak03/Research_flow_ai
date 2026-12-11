@@ -68,7 +68,7 @@ def propose_plan(question: str) -> list[str]:
 
 
 def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None,
-                discover: Callable[[str], dict] | None = None):
+                discover: Callable[[str], dict] | None = None, graph=None):
     def check():
         # shortcut: cancel lands between steps; a model call already running finishes first.
         if cancel is not None and cancel.is_set():
@@ -109,7 +109,7 @@ def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None,
         for q in s["queries"]:
             check()
             emit({"type": "search", "query": q})
-            for p in relevant(hybrid_search(store, reranker, s["project_id"], [q], doc_ids=s.get("doc_ids"))):
+            for p in relevant(hybrid_search(store, reranker, s["project_id"], [q], doc_ids=s.get("doc_ids"), graph=graph)):
                 if p["id"] not in found or p["score"] > found[p["id"]]["score"]:
                     found[p["id"]] = p
         emit({"type": "evidence", "count": len(found)})

@@ -123,3 +123,7 @@ reranking are always local. Every model attempt is written to the Usage table th
   otherwise). Report sections: title, objective (or claim), methodology (sources, filters, sub-questions, how claims were
   checked), findings (or verdict and evidence), claim checks, where sources disagree, limitations, references. `bib`/`ris` hold
   the cited documents only. Built from saved data; missing author, year or DOI is left out (uploads show `n.d.`).
+- **Reference library.** `GET /projects/{pid}/references?style=apa|ieee` → `{items: [{document_id, title, kind, source,
+  reference, missing: ["authors"|"year"|"DOI or link"], cited_in: n completed runs, duplicate_of: document_id | null}]}` for
+  every ready document. `duplicate_of` points at an earlier source with the same DOI or normalized title (for example an upload
+  also found online). `GET /projects/{pid}/references/export?format=bib|ris` → the whole library as a file.

@@ -48,29 +48,32 @@ def _meta(c: dict, doc) -> dict:
 
 
 def reference(c: dict, doc, style: str) -> str:
-    """One numbered entry per cited passage, so [n] in the text points at an exact page."""
-    m, page = _meta(c, doc), f"p. {c['page']}"
+    """In a report: one numbered entry per cited passage (c has n and page), so [n] points at an exact page.
+    In the reference library: c without n or page, one entry per document."""
+    m = _meta(c, doc)
+    page = f"p. {c['page']}" if c.get("page") else ""
     link = f"https://doi.org/{m['doi']}" if m["doi"] else m["url"]
     if style == "ieee":
-        parts = [_ieee_authors(m["authors"]) + ","] if m["authors"] else []
-        parts.append(f"“{m['title']},”")
-        if m["uploaded"]:
-            parts.append("uploaded document,")
-        elif m["venue"]:
-            parts.append(f"{m['venue']},")
-        if m["year"]:
-            parts.append(f"{m['year']},")
-        parts.append(page + ".")
+        tail = ", ".join(str(x) for x in ["uploaded document" if m["uploaded"] else m["venue"], m["year"], page] if x)
+        out = (_ieee_authors(m["authors"]) + ", " if m["authors"] else "") + \
+            (f"\u201c{m['title']},\u201d {tail}." if tail else f"\u201c{m['title']}.\u201d")
         if m["doi"]:
-            parts.append(f"doi: {m['doi']}.")
+            out += f" doi: {m['doi']}."
         elif m["url"]:
-            parts.append(f"[Online]. Available: {m['url']}")
-        return f"[{c['n']}] " + " ".join(parts)
+            out += f" [Online]. Available: {m['url']}"
+        return (f"[{c['n']}] " if c.get("n") else "") + out
     # APA 7
     year = f"({m['year']})" if m["year"] else "(n.d.)"
     head = f"{_apa_authors(m['authors'])} {year}. {m['title']}." if m["authors"] else f"{m['title']}. {year}."
     tail = " [Uploaded document]." if m["uploaded"] else f" {m['venue']}." if m["venue"] else ""
-    return f"{c['n']}. {head}{tail}{' ' + link if link else ''} ({page})"
+    return (f"{c['n']}. " if c.get("n") else "") + f"{head}{tail}{' ' + link if link else ''}" + (f" ({page})" if page else "")
+
+
+def missing(doc) -> list[str]:
+    """Metadata a reference lacks, shown in the reference library (never filled in by guessing)."""
+    s = doc.source or {}
+    return [name for name, ok in [("authors", s.get("authors")), ("year", s.get("year")),
+                                  ("DOI or link", s.get("doi") or s.get("url"))] if not ok]
 
 
 def _sources(cites: list[dict], docs: dict) -> list[tuple[dict, object]]:

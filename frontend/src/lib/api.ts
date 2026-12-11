@@ -213,6 +213,15 @@ export type ExportFormat = "md" | "html" | "pdf" | "docx" | "bib" | "ris";
 export const exportUrl = (runId: string, format: ExportFormat, style: "apa" | "ieee" = "apa") =>
   `${BASE}/research/${runId}/export?format=${format}&style=${style}`;
 
+// ---------- reference library ----------
+export interface Reference {
+  document_id: string; title: string; kind: string; source: DocSource | null; reference: string;
+  missing: string[]; cited_in: number; duplicate_of: string | null;
+}
+export const getReferences = async (projectId: string, style: "apa" | "ieee") =>
+  (await req<{ items: Reference[] }>(`/projects/${projectId}/references?style=${style}`)).items;
+export const referencesExportUrl = (projectId: string, format: "bib" | "ris") => `${BASE}/projects/${projectId}/references/export?format=${format}`;
+
 // ---------- literature review: paper comparison table ----------
 export type TableField = "method" | "dataset" | "sample_size" | "results" | "limitations";
 export interface TableCell { value: string; evidence: { doc_id: string; page: number; text: string; char_start: number | null; char_end: number | null } }

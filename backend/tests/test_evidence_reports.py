@@ -129,3 +129,32 @@ def test_reference_styles_use_real_metadata_only():
     odd = SimpleNamespace(filename="R&D 50% {costs}", kind="pdf", source=None)
     assert "title = {R\\&D 50\\% costs}" in export.bibtex([c], {"d": odd})
     assert "TY  - GEN" in export.ris([c], {"d": odd})
+
+
+def test_reference_library_lists_sources_with_gaps_citations_and_duplicates(client, fake, monkeypatch):
+    fake_search(monkeypatch, PAPERS[:1])
+    signup(client)
+    pid = project(client)
+    upload(client, pid)
+    run = client.post("/api/v1/research", json={"project_id": pid, "question": ASK, "mode": "academic"}).json()
+    wait_status(client, run["id"], "awaiting_approval")
+    client.post(f"/api/v1/research/{run['id']}/approve", json={"subquestions": []})
+    assert wait_status(client, run["id"], "completed", "failed")["status"] == "completed"
+    # The same paper uploaded as a file named after it: flagged as a possible duplicate.
+    upload(client, pid, make_pdf(["Self attention notes"]), "Self attention in transformers explained.pdf")
+    ready(client, pid, 3)
+    items = client.get(f"/api/v1/projects/{pid}/references").json()["items"]
+    by_title = {i["title"]: i for i in items}
+    paper = next(i for i in items if i["kind"] == "paper")
+    assert paper["reference"].startswith("Vaswani, A. (2017). Self attention in transformers explained. NeurIPS.")
+    assert paper["missing"] == [] and sum(i["cited_in"] for i in items) >= 1
+    upload_row = by_title["paper.pdf"]
+    assert upload_row["missing"] == ["authors", "year", "DOI or link"] and "(n.d.)" in upload_row["reference"]
+    assert [i["duplicate_of"] for i in items].count(paper["document_id"]) == 1
+    ieee = client.get(f"/api/v1/projects/{pid}/references", params={"style": "ieee"}).json()["items"]
+    assert any(i["reference"].startswith("A. Vaswani, “Self attention") for i in ieee)
+    bib = client.get(f"/api/v1/projects/{pid}/references/export").text
+    assert bib.count("@") == 3 and "doi = {10.1/attn}" in bib
+    assert "TY  - " in client.get(f"/api/v1/projects/{pid}/references/export", params={"format": "ris"}).text
+    signup(client, "b@x.com")
+    assert client.get(f"/api/v1/projects/{pid}/references").status_code == 404

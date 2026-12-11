@@ -41,10 +41,17 @@ def _answer(question: str, hits: list[dict]) -> dict:
     from ..rag.answer import generate, relevant
     from ..rag.citations import claims, label
 
-    r = generate(question, label(relevant(hits)), allow_cloud=True)
-    ev = {c["evidence_id"]: c for c in r["citations"]}
-    score = faithfulness(verify_claims(claims(r["answer"]), ev, True)) if r["answer"] else None
-    return {"status": r["status"], "faithfulness": score, "model": (r["model"] or {}).get("model")}
+    try:
+        r = generate(question, label(relevant(hits)), allow_cloud=True)
+    except Exception as e:  # one model outage must not abort a long run; it is counted, not scored
+        return {"status": "error", "faithfulness": None, "model": None, "error": str(e)[:300]}
+    model = (r["model"] or {}).get("model")
+    if not r["answer"]:
+        return {"status": r["status"], "faithfulness": None, "model": model}
+    verdicts = verify_claims(claims(r["answer"]), {c["evidence_id"]: c for c in r["citations"]}, True)
+    if any(v["verdict"] == "unverified" for v in verdicts):  # judge failed: unknown, not unfaithful
+        return {"status": "unverified", "faithfulness": None, "model": model}
+    return {"status": r["status"], "faithfulness": faithfulness(verdicts), "model": model}
 
 
 def evaluate(store, reranker, dataset: list[dict], k: int = 5, llm: bool = False) -> tuple[dict, list]:

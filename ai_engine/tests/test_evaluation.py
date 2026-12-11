@@ -35,3 +35,13 @@ def test_eval_with_llm_scores_faithfulness(fake_llm):
     res, _ = run_eval.evaluate(store, OverlapReranker(), dataset[:3], k=5, llm=True)
     m = res["hybrid"]
     assert m["faithfulness"] == 1.0 and m["answered_rate"] == 1.0 and m["models"] == {"fake-1": 3}
+
+
+def test_eval_counts_model_outage_instead_of_crashing(fake_llm):
+    def down(*a, **k):
+        raise RuntimeError("Gemini free limit reached; local model failed")
+    from ai_engine import llm
+    llm.set_llm(down)
+    store, dataset = _setup()
+    res, _ = run_eval.evaluate(store, OverlapReranker(), dataset[:2], k=5, llm=True)
+    assert res["bm25"]["statuses"] == {"error": 2} and res["bm25"]["answered_rate"] == 0.0

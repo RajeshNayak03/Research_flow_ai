@@ -3,7 +3,7 @@ import threading
 from typing import Callable, Iterator
 
 from . import config
-from .agents.research import build_graph, report
+from .agents.research import Cancelled, build_graph, propose_plan, report
 from .ingestion import IngestError, chunk_pages, parse
 from .rag.answer import generate, relevant
 from .rag.citations import label
@@ -84,20 +84,27 @@ def answer_stream(project_id: str, question: str, allow_cloud: bool = False,
     yield {"type": "done", **result}
 
 
+def plan_research(question: str) -> list[str]:
+    """Proposed sub-questions for the user to review before run_research(subquestions=...)."""
+    return propose_plan(question)
+
+
 def run_research(project_id: str, question: str, on_event: Callable[[dict], None] | None = None,
-                 max_loops: int = 2, allow_cloud: bool = False, doc_ids: list[str] | None = None) -> dict:
-    """Deep research: plan, retrieve per sub-question, synthesize, verify claims, retry weak claims (bounded)."""
+                 max_loops: int = 2, allow_cloud: bool = False, doc_ids: list[str] | None = None,
+                 subquestions: list[str] | None = None, cancel=None) -> dict:
+    """Deep research: plan (or use the approved subquestions), retrieve per sub-question, synthesize,
+    verify claims, retry weak claims (bounded). cancel: a threading.Event; raises Cancelled once set."""
     store, reranker = _engine()
     emit = on_event or (lambda e: None)
-    graph = build_graph(store, reranker, emit)
+    graph = build_graph(store, reranker, emit, cancel)
     # recursion_limit backs up max_loops: 5 nodes per loop plus slack.
     state = graph.invoke({"project_id": project_id, "question": question, "doc_ids": doc_ids,
-                          "allow_cloud": allow_cloud, "max_loops": max_loops},
+                          "allow_cloud": allow_cloud, "max_loops": max_loops, "subquestions": subquestions},
                          {"recursion_limit": 6 * (max_loops + 2)})
     result = report(state)
     emit({"type": "done", "status": result["status"]})
     return result
 
 
-__all__ = ["IngestError", "configure", "ingest_document", "delete_document", "search", "answer",
-           "answer_stream", "run_research"]
+__all__ = ["Cancelled", "IngestError", "configure", "ingest_document", "delete_document", "search", "answer",
+           "answer_stream", "plan_research", "run_research"]

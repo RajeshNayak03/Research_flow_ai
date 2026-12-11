@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileText, Plus, ScrollText } from "lucide-react";
 import { Badge, ButtonLink, Card, PageHeader, Skeleton, StateView } from "@/components/ui";
 import { DocStatus } from "@/components/DocStatus";
-import { getDocuments, getProject, setAllowCloud } from "@/lib/api";
+import { getDocuments, getProject, getRuns, setAllowCloud } from "@/lib/api";
 import { REPORTS } from "@/lib/mock-data";
 import { modeById } from "@/lib/modes";
 import { useApp } from "@/lib/store";
@@ -18,7 +18,10 @@ export default function ProjectPage() {
   const { data: project, isLoading } = useQuery({ queryKey: ["project", id], queryFn: () => getProject(id), retry: false });
   const cloud = useMutation({ mutationFn: (v: boolean) => setAllowCloud(id, v), onSuccess: (p) => qc.setQueryData(["project", id], p) });
   const allSessions = useApp((s) => s.sessions);
-  const sessions = allSessions.filter((x) => x.projectId === id); // filter outside the selector: a new array per call loops in zustand v5
+  const runs = useQuery({ queryKey: ["runs", id], queryFn: () => getRuns(id) });
+  // Deep research runs come from the server (any browser); other modes are still kept in this browser.
+  const serverRuns = (runs.data ?? []).map((r) => ({ id: r.id, question: r.question, mode: "deep" as const, createdAt: r.created_at, status: r.status.replace("_", " ") }));
+  const sessions = [...serverRuns, ...allSessions.filter((x) => x.projectId === id && !serverRuns.some((r) => r.id === x.id))]; // filter outside the selector: a new array per call loops in zustand v5
   const docs = useQuery({ queryKey: ["documents", id], queryFn: () => getDocuments(id) });
   if (isLoading) return <Skeleton className="h-64" />;
   if (!project) return <StateView state="denied" action={<ButtonLink href="/app/projects" variant="secondary">All projects</ButtonLink>} />;
@@ -33,7 +36,7 @@ export default function ProjectPage() {
         <section className="min-w-0">
           <h2 className="mb-3 font-semibold">Research runs</h2>
           {!hydrated ? null : sessions.length === 0 ? (
-            <Card className="text-sm text-muted">No runs in this project yet (runs are stored in this browser during the preview).</Card>
+            <Card className="text-sm text-muted">No runs in this project yet.</Card>
           ) : (
             <ul className="flex flex-col gap-2">
               {sessions.map((s) => (

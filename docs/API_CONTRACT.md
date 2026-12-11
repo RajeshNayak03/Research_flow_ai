@@ -39,12 +39,11 @@ Project: `{id, name, description, created_at, allow_cloud_for_documents (default
 Document: `{id, project_id, filename, kind, size, status: queued|parsing|embedding|ready|failed, error, pages, chunks, created_at}`.
 
 ## Chat (quick and document modes)
-`POST /chat` `{project_id, message, mode: "quick"|"document"|"deep", document_ids?}` → SSE:
+`POST /chat` `{project_id, message, mode: "quick"|"document", document_ids?}` → SSE (deep research moved to `/research`, below):
 
 | Event | Data |
 |---|---|
 | `retrieval.completed` | `{passages: [passage]}` (quick/document) |
-| `research.progress` | deep mode only: ai_engine status events, e.g. `{type:"status", step, message}` (step: plan, retrieve, synthesize, verify, refine), `{type:"plan", subquestions}`, `{type:"evidence", count}`, `{type:"verification", supported, total}` |
 | `model.selected` | `{provider: cloud|local, model, fallback, fallback_reason}` |
 | `report.delta` | `{text}`. Grounded answers arrive as one checked delta; general answers stream token by token |
 | `job.completed` | `{message_id, answer, citations: [{n, ...passage}], model, provider, fallback, fallback_reason, status, claims, limitations}` |
@@ -60,6 +59,23 @@ supported|partial|contradicted|unsupported|unverified, reason, citations: [n]}]`
 Rules: the answer cites passages as `[n]`; markers that don't match a retrieved passage are removed. Quick and document mode use
 hybrid retrieval (BM25 + dense + RRF + rerank) over the project's documents; quick mode with no documents answers from general
 knowledge, labelled as unsourced. Document or deep mode with no ready documents → 409.
+
+## Deep research runs (plan approval, cancel, resume)
+Runs are saved in the `research_runs` table, so they survive a reload, another browser and a server restart.
+
+| Method | Path | Result |
+|---|---|---|
+| POST | /research | `{project_id, question (8-4000 chars), document_ids?}` → 201 run in `planning`; the agent proposes sub-questions in the background. 409 if the project has no documents |
+| GET | /projects/{pid}/research | `{items: [run]}`, newest first |
+| GET | /research/{rid} | run |
+| POST | /research/{rid}/approve | `{subquestions: [string ≤300 chars], ≤8 items, may be empty}` → run in `running`. Allowed from `awaiting_approval`, `cancelled` and `failed` (runs the saved plan again); 409 otherwise |
+| POST | /research/{rid}/cancel | run in `cancelled`. The worker stops before its next step and its result is discarded |
+| GET | /research/{rid}/events | SSE. `research.progress` (id = event number) replays the saved agent events, then follows live ones: `{type:"status", step, message}` (step: wait, plan, retrieve, synthesize, verify, refine), `{type:"plan", subquestions}`, `{type:"search", query}`, `{type:"evidence", count}`, `{type:"verification", supported, total}`. `run.status` (the run) whenever the status changes; the stream ends once the run is not `planning`/`running`. Resumes from `?after=n` or `Last-Event-ID` |
+
+Run: `{id, project_id, question, document_ids, status: planning|awaiting_approval|running|completed|failed|cancelled, plan, result, error, created_at, event_count}`.
+`result` has the `job.completed` shape above, with `status` `completed`, `partial` or `insufficient_evidence`, plus `claims: [{text, verdict:
+supported|partial|contradicted|unsupported|unverified, reason, citations: [n]}]` and `limitations`. `error` explains a failure, a planner
+that gave no sub-questions, or a run interrupted by a restart (a running run goes back to `awaiting_approval` with its plan kept).
 
 `GET /projects/{pid}/messages` → saved conversation `{items: [{id, role, mode, content, citations, model, provider, fallback, created_at}]}`.
 

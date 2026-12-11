@@ -39,6 +39,9 @@ class ScriptedLLM:
         self.calls = []
         self.answer_text = None  # override to test bad model output
         self.verdict = "supported"
+        self.contradictions = []  # what the contradiction finder returns
+        self.relation = "supports"  # fact-check label for every passage
+        self.extraction = {}  # paper extraction reply
 
     def __call__(self, messages, *, purpose, json_mode=False, private=False, allow_cloud=False):
         self.calls.append({"purpose": purpose, "private": private, "allow_cloud": allow_cloud})
@@ -48,6 +51,14 @@ class ScriptedLLM:
             return json.dumps({"subquestions": ["sub question one"]}), meta
         if purpose == "rewrite":
             return json.dumps({"queries": ["alternate phrasing"]}), meta
+        if purpose == "verify" and '"contradictions"' in prompt:
+            return json.dumps({"contradictions": self.contradictions}), meta
+        if purpose == "verify" and '"labels"' in prompt:  # fact check: every passage gets self.relation
+            ids = dict.fromkeys(re.findall(r"^\[(E\d+)\]", prompt, re.M))
+            return json.dumps({"labels": [{"evidence_id": i, "relation": self.relation, "rationale": "r"}
+                                          for i in ids]}), meta
+        if purpose == "verify" and '"sample_size"' in prompt:  # paper extraction
+            return json.dumps(self.extraction), meta
         if purpose == "verify":
             n = len(re.findall(r"^Claim \d+:", prompt, re.M))
             return json.dumps({"verdicts": [{"claim": i, "verdict": self.verdict, "reason": "x"}

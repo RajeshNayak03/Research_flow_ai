@@ -59,3 +59,6 @@ export function download(name: string, content: string, type = "text/plain") {
   Object.assign(document.createElement("a"), { href: url, download: name }).click();
   URL.revokeObjectURL(url);
 }
+
+/** One CSV cell, quoted; a leading = + - @ is defused so a spreadsheet never runs it as a formula (API §11). */
+export const csvCell = (v: string) => `"${(/^[=+\-@\t\r]/.test(v) ? "'" + v : v).replace(/"/g, '""')}"`;

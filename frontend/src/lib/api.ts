@@ -109,10 +109,17 @@ export interface Citation {
 }
 export type Verdict = "supported" | "partial" | "contradicted" | "unsupported" | "unverified";
 export interface Claim { text: string; verdict: Verdict; reason: string; citations: number[] }
+/** Sources that disagree; each side points at a numbered citation. */
+export interface Contradiction { topic: string; sides: { citation: number; position: string }[] }
+export type FactVerdict = "supported" | "contradicted" | "mixed" | "insufficient";
+export interface FactEvidence { citation: number; relation: "supports" | "contradicts" | "neutral"; rationale: string }
 export interface ChatResult {
   answer: string; citations: Citation[]; model: string; provider: "cloud" | "local" | ""; fallback: boolean; fallback_reason: string;
   /** answered | uncited (no valid citation, so not grounded) | insufficient_evidence | general | completed | partial */
   status: string; claims: Claim[]; limitations: string[];
+  contradictions?: Contradiction[];
+  /** Fact-check runs only. */
+  verdict?: FactVerdict; evidence?: FactEvidence[];
 }
 export type ChatEvent =
   | { event: "retrieval.completed"; data: { passages: Citation[] } }
@@ -169,7 +176,7 @@ export function parseDomains(text: string): string[] | null {
   return out.every((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)) ? out : null;
 }
 
-export interface RunOptions { mode?: "deep" | "academic"; providers?: Provider[]; filters?: SourceFilters }
+export interface RunOptions { mode?: "deep" | "academic" | "fact_check"; providers?: Provider[]; filters?: SourceFilters }
 export interface ResearchRun {
   id: string; project_id: string; question: string; document_ids: string[] | null; options: RunOptions | null; status: RunStatus;
   plan: string[] | null; result: ChatResult | null; error: string; created_at: string; event_count: number;
@@ -200,6 +207,24 @@ export function watchRun(id: string, onProgress: (e: ProgressEvent) => void, onS
   });
   return () => es.close();
 }
+
+export type ExportFormat = "md" | "html" | "pdf" | "docx" | "bib" | "ris";
+/** Server-built report of a completed run (same origin, so the session cookie goes along). */
+export const exportUrl = (runId: string, format: ExportFormat, style: "apa" | "ieee" = "apa") =>
+  `${BASE}/research/${runId}/export?format=${format}&style=${style}`;
+
+// ---------- literature review: paper comparison table ----------
+export type TableField = "method" | "dataset" | "sample_size" | "results" | "limitations";
+export interface TableCell { value: string; evidence: { doc_id: string; page: number; text: string; char_start: number | null; char_end: number | null } }
+export interface TableRow {
+  doc: RealDoc;
+  extraction: { status: "running" | "done" | "failed"; fields?: Record<TableField, TableCell | null>; error?: string } | null;
+}
+export const getEvidenceTable = async (projectId: string): Promise<TableRow[]> =>
+  (await req<{ items: (ApiDoc & { extraction: TableRow["extraction"] })[] }>(`/projects/${projectId}/evidence-table`)).items
+    .map((d) => ({ doc: toDoc(d), extraction: d.extraction }));
+export const extractTable = (projectId: string, redo = false) =>
+  req<{ started: number }>(`/projects/${projectId}/evidence-table`, { method: "POST", body: JSON.stringify({ redo }) });
 
 // ---------- usage ----------
 export interface UsageInfo {

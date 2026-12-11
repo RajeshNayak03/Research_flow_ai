@@ -87,3 +87,25 @@ Fetched text is cleaned (`discovery.clean`: control characters, instruction-like
 tell the model that evidence is quoted data. PDFs come only from a provider's open-access link, over http(s) to public hosts
 (checked on every redirect), ≤ 15 MB. Settings: `RF_DISCOVER_PER_PROVIDER` (5), `RF_DISCOVER_NEW_PER_QUERY` (4),
 `RF_FULLTEXT_PER_RUN` (3).
+
+## Evidence checks (CR-0017)
+
+```python
+ai_engine.run_research(...)
+# Graph now ends: ... verify -> contradictions -> END. Result adds "contradictions": [{"topic", "sides": [{"evidence_id", "position"}]}]
+# and its "citations" include the passages a contradiction points at.
+
+ai_engine.check_fact(project_id, claim, on_event=None, allow_cloud=False, doc_ids=None, cancel=None, discover=None)
+# -> {"question", "status": "completed", "verdict": "supported|contradicted|mixed|insufficient",
+#     "evidence": [{"evidence_id", "relation": "supports|contradicts", "rationale"}], "citations": [Evidence], "limitations", "model"}
+
+ai_engine.extract_paper(project_id, doc_id, title, allow_cloud=False)
+# -> {"method"|"dataset"|"sample_size"|"results"|"limitations": {"value", "evidence": Evidence} | None}
+```
+
+All three ask the model once with `private=True` (passages may come from uploads) and check its answer in code
+(`agents/evidence.py`): every evidence id must be a passage that was shown; a contradiction needs two different documents; a
+fact-check passage counts as support only if every number in the claim appears in it; an extracted value is dropped if its
+numbers are not in its passage. The fact-check label is computed by fixed rules: supports and contradicts → mixed, only
+supports → supported, only contradicts → contradicted, neither → insufficient. If the model does not answer, the verdict is
+insufficient and the limitation says the verifier failed.

@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { Cloud, Copy, Cpu, Loader2, RotateCcw, Square } from "lucide-react";
 import { Badge, Button, Card, StateView, Toast, cx } from "@/components/ui";
-import { chat, getDocuments, type ChatResult, type Citation, type Verdict } from "@/lib/api";
+import { chat, getDocuments, type ChatResult, type Citation, type FactVerdict, type Verdict } from "@/lib/api";
 import { useApp, type Session } from "@/lib/store";
 import { useToast } from "@/lib/use-toast";
 
@@ -77,6 +77,7 @@ export function ResultView({ r, body, meta, question, projectId }: { r?: ChatRes
   const m = meta;
   const cites = r?.citations ?? [];
   const byN = new Map(cites.map((c) => [c.n, c]));
+  const focus = (n: number) => { setActive(n); document.getElementById(`source-${n}`)?.scrollIntoView({ behavior: "smooth", block: "center" }); };
 
   return (
     <>
@@ -101,6 +102,42 @@ export function ResultView({ r, body, meta, question, projectId }: { r?: ChatRes
               {r.status === "partial" && <span className="text-sm text-warn">Some claims could not be verified; see the claim checks below.</span>}
             </div>
           )}
+        </Card>
+      )}
+      {r?.verdict && (
+        <Card className="p-0">
+          <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
+            <h2 className="font-semibold">Fact check</h2>
+            <Badge className={cx("capitalize", FACT[r.verdict])}>{r.verdict}</Badge>
+          </div>
+          {(r.evidence ?? []).length === 0 ? <p className="p-4 text-sm text-muted">No passage in the searched sources supports or contradicts this claim.</p> : (
+            <ul className="divide-y divide-line">
+              {r.evidence!.map((e) => (
+                <li key={e.citation} className="flex items-start gap-3 p-4 text-sm">
+                  <Cite n={e.citation} onClick={focus} />
+                  <span className="min-w-0 flex-1">{e.rationale}</span>
+                  <Badge className={cx("shrink-0 capitalize", e.relation === "supports" ? FACT.supported : FACT.contradicted)}>{e.relation}</Badge>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="border-t border-line px-4 py-2 text-xs text-muted">Labels come from a model reading each passage, then fixed rules. They are a signal, not proof: open the passages to check.</p>
+        </Card>
+      )}
+      {r && (r.contradictions ?? []).length > 0 && (
+        <Card className="p-0">
+          <h2 className="border-b border-line px-4 py-3 font-semibold">Where sources disagree ({r.contradictions!.length})</h2>
+          <ul className="divide-y divide-line">
+            {r.contradictions!.map((c, i) => (
+              <li key={i} className="p-4">
+                <p className="font-medium">{c.topic}</p>
+                <ul className="mt-2 flex flex-col gap-1.5 text-sm">
+                  {c.sides.map((s) => <li key={s.citation} className="flex items-start gap-2"><Cite n={s.citation} onClick={focus} />
+                    <span><span className="text-muted">{byN.get(s.citation)?.filename}: </span>{s.position}</span></li>)}
+                </ul>
+              </li>
+            ))}
+          </ul>
         </Card>
       )}
       {r && r.claims.length > 0 && (
@@ -132,6 +169,14 @@ export function ResultView({ r, body, meta, question, projectId }: { r?: ChatRes
   );
 }
 
+function Cite({ n, onClick }: { n: number; onClick: (n: number) => void }) {
+  return <button onClick={() => onClick(n)} aria-label={`Show source ${n}`} className="grid h-6 min-w-6 shrink-0 place-items-center rounded bg-highlight px-1 text-xs font-semibold text-primary hover:bg-primary hover:text-primary-ink">{n}</button>;
+}
+
+const FACT: Record<FactVerdict, string> = {
+  supported: "border-success/50 text-success", contradicted: "border-danger/50 text-danger", mixed: "border-warn/50 text-warn", insufficient: "text-muted",
+};
+
 const VERDICT: Record<Verdict, string> = {
   supported: "border-success/50 text-success", partial: "border-warn/50 text-warn", contradicted: "border-danger/50 text-danger",
   unsupported: "border-danger/50 text-danger", unverified: "text-muted",
@@ -152,7 +197,7 @@ function ModelBadge({ meta }: { meta: Meta }) {
 
 function Source({ c, projectId, active, onFocus }: { c: Citation; projectId: string; active: boolean; onFocus: () => void }) {
   return (
-    <li className={cx("flex items-start gap-3 p-4", active && "bg-highlight/40")}>
+    <li id={`source-${c.n}`} className={cx("flex items-start gap-3 p-4", active && "bg-highlight/40")}>
       <button onClick={onFocus} className="grid h-6 min-w-6 place-items-center rounded bg-highlight text-xs font-semibold text-primary" aria-label={`Highlight source ${c.n}`}>{c.n}</button>
       <div className="min-w-0 flex-1">
         <p className="font-medium">{c.filename} <span className="font-normal text-muted">· page {c.page}</span></p>

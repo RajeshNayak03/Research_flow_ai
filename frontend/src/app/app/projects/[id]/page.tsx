@@ -6,7 +6,7 @@ import { FileText, Plus, ScrollText } from "lucide-react";
 import { Badge, ButtonLink, Card, PageHeader, Skeleton, StateView } from "@/components/ui";
 import { DocStatus } from "@/components/DocStatus";
 import { getDocuments, getProject, getRuns, setAllowCloud } from "@/lib/api";
-import { REPORTS } from "@/lib/mock-data";
+import type { ModeId } from "@/lib/mock-data";
 import { modeById } from "@/lib/modes";
 import { useApp } from "@/lib/store";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -20,12 +20,12 @@ export default function ProjectPage() {
   const allSessions = useApp((s) => s.sessions);
   const runs = useQuery({ queryKey: ["runs", id], queryFn: () => getRuns(id) });
   // Deep research runs come from the server (any browser); other modes are still kept in this browser.
-  const serverRuns = (runs.data ?? []).map((r) => ({ id: r.id, question: r.question, mode: "deep" as const, createdAt: r.created_at, status: r.status.replace("_", " ") }));
+  const serverRuns = (runs.data ?? []).map((r) => ({ id: r.id, question: r.question, mode: (r.options?.mode === "fact_check" ? "factcheck" : r.options?.mode ?? "deep") as ModeId, createdAt: r.created_at, status: r.status.replace("_", " ") }));
   const sessions = [...serverRuns, ...allSessions.filter((x) => x.projectId === id && !serverRuns.some((r) => r.id === x.id))]; // filter outside the selector: a new array per call loops in zustand v5
   const docs = useQuery({ queryKey: ["documents", id], queryFn: () => getDocuments(id) });
   if (isLoading) return <Skeleton className="h-64" />;
   if (!project) return <StateView state="denied" action={<ButtonLink href="/app/projects" variant="secondary">All projects</ButtonLink>} />;
-  const reports = REPORTS.filter((r) => r.projectId === id);
+  const reports = (runs.data ?? []).filter((r) => r.status === "completed");
 
   return (
     <div className="mx-auto max-w-6xl">
@@ -47,10 +47,10 @@ export default function ProjectPage() {
             </ul>
           )}
           <h2 className="mb-3 mt-8 font-semibold">Reports</h2>
-          {reports.length === 0 ? <Card className="text-sm text-muted">No reports yet. Open a completed answer as a report to start one.</Card> : (
+          {reports.length === 0 ? <Card className="text-sm text-muted">No reports yet. Each completed deep research or fact-check run becomes a report you can export.</Card> : (
             <ul className="flex flex-col gap-2">{reports.map((r) => (
               <li key={r.id}><Link href={`/app/projects/${id}/reports/${r.id}`} className="flex items-center gap-3 rounded-xl border border-line bg-surface px-4 py-3 hover:border-primary/50">
-                <ScrollText className="size-4 text-muted" /><span className="flex-1 font-medium">{r.title}</span><span className="text-xs text-muted">{r.template} · {r.updatedAt}</span></Link></li>
+                <ScrollText className="size-4 text-muted" /><span className="min-w-0 flex-1 truncate font-medium">{r.question}</span><span className="shrink-0 text-xs text-muted">{r.created_at.slice(0, 10)}</span></Link></li>
             ))}</ul>
           )}
         </section>

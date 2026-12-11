@@ -48,3 +48,12 @@ describe("deriveTasks", () => {
     expect(deriveTasks(["a", "b"], ev, 0).tasks.every((t) => t.state === "queued")).toBe(true);
   });
 });
+
+describe("csvCell", () => {
+  it("quotes and defuses formulas", async () => {
+    const { csvCell } = await import("./citations");
+    expect(csvCell('say "hi"')).toBe('"say ""hi"""');
+    expect(csvCell("=HYPERLINK(1)")).toBe(`"'=HYPERLINK(1)"`);
+    expect(csvCell("-5")).toBe(`"'-5"`);
+  });
+});

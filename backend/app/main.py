@@ -19,7 +19,7 @@ import ai_engine
 from ai_engine.discovery import ACADEMIC
 import llm_gateway.config as gw
 
-from . import db as dbm, discover, ingest, llm, rag
+from . import db as dbm, discover, export, ingest, llm, rag
 from .auth import check_password, current_user, end_session, hash_password, start_session
 from .db import Chunk, Document, Message, Project, ResearchRun, Usage, User, get_db
 
@@ -39,6 +39,9 @@ async def lifespan(_: FastAPI):
             {"status": "awaiting_approval", "error": "Interrupted by a server restart. Review the plan and run it again."})
         db.query(ResearchRun).filter_by(status="planning").update(
             {"status": "failed", "error": "Interrupted by a server restart while planning. Start again."})
+        for d in db.query(Document).filter(Document.extraction.isnot(None)):
+            if d.extraction.get("status") == "running":
+                d.extraction = {"status": "failed", "error": "Interrupted by a server restart. Extract again."}
         db.commit()
     yield
 
@@ -338,7 +341,7 @@ async def _general(user_id, pid, body, ev):
     yield ev("job.completed", _save(pid, body.mode, "".join(parts), [], meta, "general"))
 
 
-def _save(pid, mode, answer, cites, meta, status, claims=None, limitations=None) -> dict:
+def _save(pid, mode, answer, cites, meta, status, claims=None, limitations=None, **extra) -> dict:
     meta = meta or {}
     with dbm.SessionLocal() as s:
         m = Message(project_id=pid, role="assistant", mode=mode, content=answer, citations=cites,
@@ -347,7 +350,7 @@ def _save(pid, mode, answer, cites, meta, status, claims=None, limitations=None)
         # status: answered | uncited (no valid citation: not grounded) | insufficient_evidence | general | completed | partial
         return {"message_id": m.id, "answer": answer, "citations": cites, "model": m.model, "provider": m.provider,
                 "fallback": m.fallback, "fallback_reason": meta.get("fallback_reason") or "", "status": status,
-                "claims": claims or [], "limitations": limitations or []}
+                "claims": claims or [], "limitations": limitations or [], **extra}
 
 
 # ---------- deep research runs: plan approval, cancel, resume ----------
@@ -373,7 +376,8 @@ class ResearchIn(BaseModel):
     question: str = Field(min_length=8, max_length=4000)
     document_ids: list[str] | None = None
     # academic: papers only, by default from all four academic APIs. deep: uploads plus any providers chosen.
-    mode: Literal["deep", "academic"] = "deep"
+    # fact_check: `question` is the claim; no plan step, it runs at once (MS §5.10).
+    mode: Literal["deep", "academic", "fact_check"] = "deep"
     providers: list[Provider] | None = None
     filters: SourceFilters = SourceFilters()
 
@@ -455,17 +459,14 @@ def _research_job(rid: str, cancel: threading.Event) -> None:
         providers = opts.get("providers") or []
         _wait_for_documents(rid, pid, doc_ids, cancel, need_docs=not providers)
         find = discover.make(pid, uid, providers, opts.get("filters")) if providers else None
-        item = ai_engine.run_research(pid, question, on_event=lambda e: e["type"] != "done" and _emit(rid, e),
-                                      allow_cloud=allow_cloud, doc_ids=doc_ids, subquestions=plan, cancel=cancel,
-                                      discover=find)
-        text, cites = rag.renumber(item["answer"] or "", item["citations"])
-        if item["status"] == "insufficient_evidence" and not text:
-            text = "I couldn't find enough evidence in the searched sources to answer this."
-        ids = {c["evidence_id"]: c["n"] for c in cites}
-        claims = [{"text": rag.renumber(c["text"], item["citations"])[0], "verdict": c["verdict"], "reason": c.get("reason", ""),
-                   "citations": [ids[i] for i in c.get("evidence_ids", []) if i in ids]} for c in item.get("claims", [])]
-        result = _save(pid, "deep", text, cites, item.get("model"), item["status"], claims=claims,
-                       limitations=item.get("limitations", []))
+        emit = lambda e: e["type"] != "done" and _emit(rid, e)
+        if opts.get("mode") == "fact_check":
+            result = _fact_result(pid, ai_engine.check_fact(pid, question, on_event=emit, allow_cloud=allow_cloud,
+                                                            doc_ids=doc_ids, cancel=cancel, discover=find))
+        else:
+            result = _research_result(pid, ai_engine.run_research(pid, question, on_event=emit, allow_cloud=allow_cloud,
+                                                                  doc_ids=doc_ids, subquestions=plan, cancel=cancel,
+                                                                  discover=find))
         _update_run(rid, {"running"}, status="completed", result=result)
     except ai_engine.Cancelled:
         pass  # the cancel endpoint already set the status
@@ -478,6 +479,36 @@ def _research_job(rid: str, cancel: threading.Event) -> None:
                     error="Something went wrong during research. Check that Ollama is running, then try again.")
     finally:
         _cancels.pop(rid, None)
+
+
+def _research_result(pid: str, item: dict) -> dict:
+    contra = item.get("contradictions", [])
+    text, cites = rag.renumber(item["answer"] or "", item["citations"],
+                               also=[s["evidence_id"] for c in contra for s in c["sides"]])
+    if item["status"] == "insufficient_evidence" and not text:
+        text = "I couldn't find enough evidence in the searched sources to answer this."
+    ids = {c["evidence_id"]: c["n"] for c in cites}
+    claims = [{"text": rag.relabel(c["text"], ids), "verdict": c["verdict"], "reason": c.get("reason", ""),
+               "citations": [ids[i] for i in c.get("evidence_ids", []) if i in ids]} for c in item.get("claims", [])]
+    contradictions = [{"topic": c["topic"], "sides": [{"citation": ids[s["evidence_id"]], "position": s["position"]}
+                                                      for s in c["sides"] if s["evidence_id"] in ids]} for c in contra]
+    return _save(pid, "deep", text, cites, item.get("model"), item["status"], claims=claims,
+                 limitations=item.get("limitations", []), contradictions=contradictions)
+
+
+FACT_TEXT = {"supported": "The searched sources support this claim.",
+             "contradicted": "The searched sources contradict this claim.",
+             "mixed": "The searched sources disagree: some support this claim and some contradict it.",
+             "insufficient": "There is not enough evidence in the searched sources to judge this claim."}
+
+
+def _fact_result(pid: str, item: dict) -> dict:
+    _, cites = rag.renumber("", item["citations"], also=[e["evidence_id"] for e in item["evidence"]])
+    ids = {c["evidence_id"]: c["n"] for c in cites}
+    evidence = [{"citation": ids[e["evidence_id"]], "relation": e["relation"], "rationale": e["rationale"]}
+                for e in item["evidence"] if e["evidence_id"] in ids]
+    return _save(pid, "fact_check", FACT_TEXT[item["verdict"]], cites, item.get("model"), item["status"],
+                 limitations=item["limitations"], verdict=item["verdict"], evidence=evidence)
 
 
 @api.post("/research", status_code=201)
@@ -495,10 +526,16 @@ def start_research(body: ResearchIn, user: User = Depends(current_user), db: DB 
     r = ResearchRun(project_id=p.id, user_id=user.id, question=body.question.strip(), document_ids=body.document_ids or None,
                     options={"mode": body.mode, "providers": list(dict.fromkeys(providers)),
                              "filters": body.filters.model_dump()})
+    if body.mode == "fact_check":  # nothing to plan: run straight away
+        r.plan, r.status = [], "running"
     db.add(r)
-    db.add(Message(project_id=p.id, role="user", mode="deep", content=r.question))
+    db.add(Message(project_id=p.id, role="user", mode=body.mode if body.mode == "fact_check" else "deep", content=r.question))
     db.commit()
-    threading.Thread(target=_plan_job, args=(r.id, r.question), daemon=True).start()
+    if body.mode == "fact_check":
+        _cancels[r.id] = cancel = threading.Event()
+        threading.Thread(target=_research_job, args=(r.id, cancel), daemon=True).start()
+    else:
+        threading.Thread(target=_plan_job, args=(r.id, r.question), daemon=True).start()
     return run_out(r)
 
 
@@ -570,6 +607,70 @@ async def research_events(rid: str, req: Request, after: int = 0, user: User = D
             await asyncio.sleep(0.5)
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache, no-transform"})
+
+
+# ---------- literature review: paper comparison table (MS §5.7, API §10 evidence-table) ----------
+class ExtractIn(BaseModel):
+    document_ids: list[str] | None = Field(default=None, max_length=50)  # None: every ready document not yet extracted
+    redo: bool = False
+
+
+def _extract_job(pid: str, doc_ids: list[str], allow_cloud: bool) -> None:
+    for did in doc_ids:  # one at a time: the local model handles one request well, not ten
+        with dbm.SessionLocal() as s:
+            title = s.get(Document, did).filename
+        try:
+            fields = ai_engine.extract_paper(pid, did, title, allow_cloud=allow_cloud)
+            out = {"status": "done", "fields": fields}
+        except Exception:
+            out = {"status": "failed", "error": "Extraction failed. Check that Ollama is running, then try again."}
+        with dbm.SessionLocal() as s:
+            if d := s.get(Document, did):  # the document may have been deleted meanwhile
+                d.extraction = out
+                s.commit()
+
+
+@api.post("/projects/{pid}/evidence-table", status_code=202)
+def extract_table(pid: str, body: ExtractIn, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """Extract method, dataset, sample size, results and limitations from each document, with the passage
+    each value comes from. Runs in the background; poll GET."""
+    p = own_project(db, user, pid)
+    q = db.query(Document).filter_by(project_id=p.id, status="ready")
+    if body.document_ids is not None:
+        q = q.filter(Document.id.in_(body.document_ids))
+    todo = [d for d in q if body.redo or not d.extraction or d.extraction.get("status") == "failed"]
+    todo = [d for d in todo if (d.extraction or {}).get("status") != "running"]
+    for d in todo:
+        d.extraction = {"status": "running"}
+    db.commit()
+    if todo:
+        threading.Thread(target=_extract_job, args=(p.id, [d.id for d in todo], p.allow_cloud_for_documents),
+                         daemon=True).start()
+    return {"started": len(todo)}
+
+
+@api.get("/projects/{pid}/evidence-table")
+def get_table(pid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    own_project(db, user, pid)
+    ds = db.query(Document).filter_by(project_id=pid, status="ready").order_by(Document.created_at).all()
+    return {"items": [doc_out(d) | {"extraction": d.extraction} for d in ds]}
+
+
+# ---------- report export (MS §5.15, API §11) ----------
+@api.get("/research/{rid}/export")
+def export_run(rid: str, format: Literal["md", "html", "pdf", "docx", "bib", "ris"] = "md",
+               style: Literal["apa", "ieee"] = "apa", user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """The run's verified report with claim checks, contradictions, limitations and references, or its
+    references alone as BibTeX/RIS. Built from saved data only: nothing is re-generated by a model."""
+    r = own_run(db, user, rid)
+    if r.status != "completed" or not r.result:
+        raise HTTPException(409, "Only a completed research run can be exported.")
+    ids = {c["document_id"] for c in r.result.get("citations", [])}
+    docs = {d.id: d for d in db.query(Document).filter(Document.id.in_(ids))} if ids else {}
+    data, media, ext = export.render(r, docs, format, style)
+    name = export.filename(r.question, ext)
+    how = "inline" if format == "html" else "attachment"  # html is the on-screen preview
+    return Response(data, media_type=media, headers={"Content-Disposition": f'{how}; filename="{name}"'})
 
 
 # ---------- usage ----------

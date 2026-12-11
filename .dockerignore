@@ -1,0 +1,13 @@
+# Keep images small and secrets out: only code goes into the build context.
+.git
+**/node_modules
+**/.next
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/data
+**/.env
+**/.env.*
+!**/.env.example
+changes
+docs

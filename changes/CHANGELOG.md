@@ -4,6 +4,15 @@ Newest first. Every change to the project folder or repository is listed here.
 
 ## 2026-12-11
 
+### CR-0020 — Phase 4: whole app in Docker Compose
+
+Dockerfiles for backend and frontend and a `docker-compose.yml` that starts the app with one command; data and models persist in volumes; Ollama stays on the host by default, or runs in a container with `--profile ollama`. Record: `2026-12-11_20_docker-compose.md`. Decision D-51.
+
+| Action | From | To |
+|---|---|---|
+| Added | — | `backend/Dockerfile`, `frontend/Dockerfile`, `docker-compose.yml`, `.dockerignore`, `changes/2026-12-11_20_docker-compose.md` |
+| Updated | `README.md` | "Run with Docker" section |
+
 ### CR-0019 — Real citation manager; laptop test of evidence and reports
 
 The citation manager now lists every processed source with APA or IEEE references from real metadata, gaps, citation counts and duplicate warnings, and exports BibTeX/RIS (`/projects/{pid}/references`). Record: `2026-12-11_19_reference-library-and-laptop-test.md`.

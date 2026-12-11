@@ -30,7 +30,27 @@ ai_engine.run_research("proj1", "Compare the methods and their limitations", on_
 3. **Retrieval** (`retrieval/hybrid.py`): for each query (original + LLM rewrites), BM25 and dense top 50, fused with reciprocal rank fusion (k=60), top 20 reranked by the cross-encoder against the original question, top 8 kept. Passages under the reranker threshold are dropped so the system can say "insufficient evidence".
 4. **Answer** (`rag/`): passages labelled `[E1]..[En]`; the model must cite them; invented ids are stripped; an answer with no valid citation is returned as `uncited`, not as grounded.
 5. **Research agent** (`agents/research.py`, LangGraph): plan sub-questions → retrieve for each → synthesize → verify every claim (numbers checked deterministically, then one batched LLM judgement) → if claims are weak and loops remain, write new queries and retrieve again (max 2 loops by default) → report keeps verified claims and lists the removed ones as limitations.
-6. **Evaluation** (`evaluation/`): `python -m ai_engine.evaluation.run_eval [--llm]` compares BM25, dense, hybrid and hybrid+rerank with Recall@k and MRR, and with `--llm` scores faithfulness. The bundled 14 questions over 4 short notes are a smoke test written by the developer, not a validated benchmark.
+6. **Evaluation** (`evaluation/`): `python -m ai_engine.evaluation.run_eval [--llm] [--out file.json]` compares BM25, dense, hybrid and hybrid+rerank on Recall@k, MRR and per-query latency, and with `--llm` answers each question from each method's passages and scores faithfulness. Results below.
+
+## Evaluation results (measured 2026-12-11)
+
+Measured on the owner's laptop (RTX 3050 6 GB) with the code on `main` plus this evaluation. Summaries are in [`evaluation/results/`](ai_engine/evaluation/results/), and a run writes every per-question row with `--out`.
+
+**Set-up:** 66 questions over 14 short notes about retrieval and research tooling (53 chunks of 60 words), k = 5. A passage counts as relevant if it comes from the right note and contains the answer phrase. Embeddings: `BAAI/bge-m3`. Reranker: `BAAI/bge-reranker-v2-m3` over the top 20 fused candidates.
+
+| Method | Recall@5 | MRR | p50 latency (GPU) | Faithfulness | Answered |
+|---|---|---|---|---|---|
+| Keyword (BM25) | 0.955 | 0.873 | 0.3 ms | 0.879 | 65/66 |
+| Vector (BGE-M3) | 0.955 | 0.905 | 17.9 ms | 0.894 | 66/66 |
+| Hybrid (RRF, k=60) | 0.955 | 0.939 | 17.7 ms | 0.896 | 65/66 |
+| Hybrid + reranker | **0.977** | **0.955** | 127.7 ms | 0.870 | 63/66 |
+
+- **Ranking:** hybrid fusion lifts MRR from 0.873 (BM25) and 0.905 (dense) to 0.939, and the cross-encoder lifts it to 0.955 and Recall@5 to 0.977, for about 110 ms more per query on the GPU.
+- **Faithfulness** is the share of an answer's claims the verifier judged supported (partial counts half), averaged over answered questions. Numbers in a claim are checked deterministically first. The differences between methods (0.870 to 0.896) are within the noise of 66 questions, so this run does not show a faithfulness gain from reranking. The reranker's relevance threshold made it abstain on 3 questions, more than the other methods.
+- **Models:** answers and judgements used the gateway's normal routing. Gemini Flash-Lite answered about a third of the questions (21 to 24 per method), and local Qwen 2.5 7B answered the rest after the Gemini free tier returned rate limits. The same models acted as judge, and a judge model is fallible (workflow §16).
+- **Latency** is retrieval only, measured per query after a warm-up, from the GPU retrieval pass. In the faithfulness pass, BGE ran on the CPU so Qwen had the GPU: there, p50 was 129 ms for dense and 4.5 s for hybrid + reranker. Latency also varied between GPU runs (an earlier run measured 94 ms for dense), so treat it as an order of magnitude.
+
+**Limits, stated plainly:** one person wrote both the notes and the questions, so this is a regression benchmark, not the human-validated 100–300 question benchmark the workflow asks for (§16, D-26). Recall is near its ceiling for three methods, so MRR is the more informative column. There are no no-answer, multilingual or adversarial questions yet, and no NDCG or citation precision. The next step is a public set such as SciFact or QASPER (D-26) through `--corpus/--dataset`.
 
 ## Tests
 

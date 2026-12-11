@@ -1,0 +1,53 @@
+{
+  "note": "Run with RF_DEVICE=cpu so local Qwen had the GPU: BGE and the reranker ran on the CPU, so these latencies are CPU timings (the device field only reports that a GPU exists). GPU latencies are in 2026-12-11_retrieval_gpu.json.",
+  "k": 5,
+  "questions": 66,
+  "chunks": 53,
+  "chunk_words": 60,
+  "embed_model": "BAAI/bge-m3",
+  "rerank_model": "BAAI/bge-reranker-v2-m3",
+  "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+  "date": "2026-12-11",
+  "results": {
+    "bm25": {
+      "recall@k": 0.955,
+      "mrr": 0.873,
+      "latency_ms_mean": 0.424,
+      "latency_ms_p50": 0.4,
+      "scored_rate": 0.985,
+      "faithfulness": 0.879,
+      "statuses": {"answered": 65, "insufficient_evidence": 1},
+      "models": {"gemini/gemini-flash-lite-latest": 21, "ollama_chat/qwen2.5:7b": 45}
+    },
+    "dense": {
+      "recall@k": 0.955,
+      "mrr": 0.905,
+      "latency_ms_mean": 174.02,
+      "latency_ms_p50": 129.1,
+      "scored_rate": 1.0,
+      "faithfulness": 0.894,
+      "statuses": {"answered": 66},
+      "models": {"gemini/gemini-flash-lite-latest": 24, "ollama_chat/qwen2.5:7b": 42}
+    },
+    "hybrid": {
+      "recall@k": 0.955,
+      "mrr": 0.939,
+      "latency_ms_mean": 160.936,
+      "latency_ms_p50": 120.25,
+      "scored_rate": 0.985,
+      "faithfulness": 0.896,
+      "statuses": {"answered": 65, "insufficient_evidence": 1},
+      "models": {"gemini/gemini-flash-lite-latest": 22, "ollama_chat/qwen2.5:7b": 44}
+    },
+    "hybrid+rerank": {
+      "recall@k": 0.977,
+      "mrr": 0.955,
+      "latency_ms_mean": 5790.648,
+      "latency_ms_p50": 4483.85,
+      "scored_rate": 0.955,
+      "faithfulness": 0.87,
+      "statuses": {"answered": 63, "insufficient_evidence": 3},
+      "models": {"gemini/gemini-flash-lite-latest": 22, "ollama_chat/qwen2.5:7b": 41}
+    }
+  }
+}

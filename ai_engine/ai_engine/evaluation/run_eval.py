@@ -1,9 +1,11 @@
 """Compare BM25, dense, hybrid (RRF) and hybrid+rerank on a labelled set.
 
     python -m ai_engine.evaluation.run_eval                       # retrieval metrics + latency, real BGE models
-    python -m ai_engine.evaluation.run_eval --llm --out res.json  # also answer with each method and score faithfulness
+    python -m ai_engine.evaluation.run_eval --llm --out res.json  # also answer, score faithfulness and abstention
 
-The bundled set is 66 questions written by the developer over 14 short notes: a regression
+benchmark.jsonl (the default) has 152 questions over 14 short notes: 126 answerable and 26 whose answer is not in
+the notes ({"question", "answerable": false}), which test abstention. dataset.jsonl is its first 66 questions, kept
+unchanged because the CI gate's baselines were measured on it. All were written by the developer: a regression
 benchmark, not a human-validated one (the same person wrote the notes and the questions).
 Swap in --corpus/--dataset for a real one.
 """
@@ -18,7 +20,8 @@ from pathlib import Path
 from .. import config
 from ..ingestion import chunk_pages, parse
 from ..retrieval.hybrid import hybrid_search
-from .metrics import faithfulness, mrr, recall_at_k
+from ..rag.answer import relevant
+from .metrics import faithfulness, mrr, ndcg_at_k, precision_at_k, recall_at_k
 
 HERE = Path(__file__).parent
 PROJECT = "eval"
@@ -62,16 +65,22 @@ def evaluate(store, reranker, dataset: list[dict], k: int = 5, llm: bool = False
         fn("warm up")  # model loading and the BM25 build are not query latency
     rows = []
     for item in dataset:
-        rel = lambda h: h["doc_id"] == item["doc"] and item["contains"].lower() in h["text"].lower()
-        n_rel = sum(rel(c) for c in chunks)
-        assert n_rel, f"no chunk contains the answer for: {item['question']}"
+        answerable = item.get("answerable", True)
+        if answerable:
+            rel = lambda h: h["doc_id"] == item["doc"] and item["contains"].lower() in h["text"].lower()
+            n_rel = sum(rel(c) for c in chunks)
+            assert n_rel, f"no chunk contains the answer for: {item['question']}"
         for name, fn in fns.items():
             t0 = time.perf_counter()
             hits = fn(item["question"])
             ms = (time.perf_counter() - t0) * 1000
-            flags = [rel(h) for h in hits]
-            row = {"question": item["question"], "method": name, "latency_ms": round(ms, 1),
-                   "recall@k": recall_at_k(flags, n_rel, k), "mrr": mrr(flags)}
+            row = {"question": item["question"], "method": name, "latency_ms": round(ms, 1), "answerable": answerable}
+            if answerable:
+                flags = [rel(h) for h in hits]
+                row.update({"recall@k": recall_at_k(flags, n_rel, k), "mrr": mrr(flags),
+                            "precision@k": precision_at_k(flags, k), "ndcg@k": ndcg_at_k(flags, n_rel, k)})
+            if any(h.get("reranked") for h in hits):  # the reranker threshold is the retrieval-side abstention
+                row["filtered_all"] = not relevant(hits)
             if llm:
                 row.update(_answer(item["question"], hits))
             rows.append(row)
@@ -83,10 +92,27 @@ def summarize(rows: list[dict]) -> dict:
     out = {}
     for name in dict.fromkeys(r["method"] for r in rows):
         rs = [r for r in rows if r["method"] == name]
+        ans = [r for r in rs if r.get("answerable", True)]  # retrieval metrics need a known relevant passage
+        none = [r for r in rs if not r.get("answerable", True)]
         lat = [r["latency_ms"] for r in rs]
-        s = {"recall@k": statistics.mean(r["recall@k"] for r in rs), "mrr": statistics.mean(r["mrr"] for r in rs),
-             "latency_ms_mean": statistics.mean(lat), "latency_ms_p50": statistics.median(lat)}
+        s = {m: statistics.mean(r[m] for r in ans) for m in ("recall@k", "mrr", "precision@k", "ndcg@k") if ans}
+        s.update(latency_ms_mean=statistics.mean(lat), latency_ms_p50=statistics.median(lat))
+        if none:
+            s["no_answer_questions"] = len(none)
+        if "filtered_all" in rs[0]:
+            # Share of no-answer questions where every passage fell below the reranker threshold (correct), and of
+            # answerable ones where it wrongly did.
+            if none:
+                s["no_answer_filtered"] = statistics.mean(r["filtered_all"] for r in none)
+            if ans:
+                s["answerable_filtered"] = statistics.mean(r["filtered_all"] for r in ans)
         if "status" in rs[0]:
+            judged = [r for r in rs if r["status"] != "error"]
+            if judged:  # abstaining is right exactly when the answer is not in the corpus
+                s["abstention_accuracy"] = statistics.mean(
+                    (r["status"] == "insufficient_evidence") != r.get("answerable", True) for r in judged)
+            if none and (nj := [r for r in none if r["status"] != "error"]):
+                s["no_answer_abstained"] = statistics.mean(r["status"] == "insufficient_evidence" for r in nj)
             scored = [r["faithfulness"] for r in rs if r["faithfulness"] is not None]
             s["scored_rate"] = len(scored) / len(rs)  # answered, cited and judged
             # Over answered questions only: an abstention is not an unfaithful answer.
@@ -100,7 +126,7 @@ def summarize(rows: list[dict]) -> dict:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--corpus", type=Path, default=HERE / "corpus")
-    ap.add_argument("--dataset", type=Path, default=HERE / "dataset.jsonl")
+    ap.add_argument("--dataset", type=Path, default=HERE / "benchmark.jsonl")
     ap.add_argument("--k", type=int, default=5)
     ap.add_argument("--chunk-tokens", type=int, default=60)  # small notes need small chunks to be a real test
     ap.add_argument("--llm", action="store_true", help="also answer with each method and score faithfulness")
@@ -116,7 +142,8 @@ def main():
     load(store, args.corpus, args.chunk_tokens)
     dataset = [json.loads(l) for l in args.dataset.read_text().splitlines() if l.strip()]
     summary, rows = evaluate(store, reranker, dataset, args.k, args.llm)
-    results = {"k": args.k, "questions": len(dataset), "chunks": len(store._project_bm25(PROJECT)[1]),
+    results = {"k": args.k, "questions": len(dataset),
+               "no_answer_questions": sum(not d.get("answerable", True) for d in dataset), "chunks": len(store._project_bm25(PROJECT)[1]),
                "chunk_words": args.chunk_tokens, "embed_model": config.EMBED_MODEL,
                "rerank_model": config.RERANK_MODEL,
                "device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",

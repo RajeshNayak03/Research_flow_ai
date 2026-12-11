@@ -6,14 +6,16 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, CheckCircle2, FileText, Loader2, Plus, RotateCcw, Square, Trash2 } from "lucide-react";
 import { Badge, Button, ButtonLink, Card, StateView, Toast, cx, inputCls } from "@/components/ui";
 import { ResultView } from "@/components/LiveAnswer";
-import { RUN_ACTIVE, approvePlan, cancelRun, getProject, getRun, startResearch, watchRun, type ProgressEvent, type ResearchRun, type RunMode } from "@/lib/api";
+import { RUN_ACTIVE, RUN_FINISHED, approvePlan, cancelRun, getProject, getRun, startResearch, watchRun, type ProgressEvent, type ResearchRun, type RunMode } from "@/lib/api";
 import { useApp, type Session } from "@/lib/store";
 import { useToast } from "@/lib/use-toast";
 
 const MAX_STEPS = 8; // same limit the backend enforces
 const STATUS_LABEL: Record<ResearchRun["status"], string> = {
-  planning: "Planning", awaiting_approval: "Waiting for your approval", running: "Running", completed: "Completed", failed: "Failed", cancelled: "Cancelled",
+  planning: "Planning", awaiting_approval: "Waiting for your approval", queued: "Queued", running: "Running", retry_wait: "Waiting to retry",
+  verifying: "Verifying claims", completed: "Completed", partial: "Partial result", failed: "Failed", cancelled: "Cancelled",
 };
+const WORKING: ResearchRun["status"][] = ["queued", "running", "retry_wait", "verifying"];
 
 /** Local list entry for a server run, so the dashboard and project lists show it. The server stays the source of truth. */
 export const runSession = (r: ResearchRun): Session => ({
@@ -40,7 +42,7 @@ export function ResearchRunView({ runId }: { runId: string }) {
   const project = useQuery({ queryKey: ["project", run?.project_id], queryFn: () => getProject(run!.project_id), enabled: !!run });
   const status = run?.status;
   // Follow live runs; replay the saved steps of a finished one once.
-  const follow = status && RUN_ACTIVE.includes(status) ? "live" : status === "completed" ? "done" : "";
+  const follow = status && RUN_ACTIVE.includes(status) ? "live" : status && RUN_FINISHED.includes(status) ? "done" : "";
 
   useEffect(() => {
     if (!follow) return;
@@ -51,7 +53,9 @@ export function ResearchRunView({ runId }: { runId: string }) {
   useEffect(() => { // keep the browser's run list in step with the server
     if (!run) return;
     if (!known) addSession(runSession(run));
-    update(run.id, { status: run.status === "awaiting_approval" ? "planning" : run.status, result: run.result ?? undefined });
+    const local: Session["status"] = run.status === "awaiting_approval" ? "planning" : WORKING.includes(run.status) ? "running"
+      : run.status === "partial" ? "completed" : (run.status as Session["status"]);
+    update(run.id, { status: local, result: run.result ?? undefined });
   }, [status, known]);
 
   if (q.isLoading) return <StateView state="loading" />;
@@ -106,12 +110,17 @@ export function ResearchRunView({ runId }: { runId: string }) {
           <Button variant="secondary" disabled={busy} onClick={startAgain}><RotateCcw className="size-4" /> Start again</Button></>} />
       )}
 
-      {(run.status === "running" || (run.status === "completed" && events.length > 0)) && (
-        <Steps events={events} running={run.status === "running"} busy={busy} onCancel={() => act(() => cancelRun(run.id))} />
+      {(WORKING.includes(run.status) || (RUN_FINISHED.includes(run.status) && events.length > 0)) && (
+        <Steps events={events} running={WORKING.includes(run.status)} busy={busy} onCancel={() => act(() => cancelRun(run.id))} />
+      )}
+      {run.status === "retry_wait" && <p role="status" className="text-sm text-warn">A model or connection failed for a moment. The run waits, then continues from its last finished step.</p>}
+      {run.result?.budget && (
+        <p className="text-xs text-muted">Used {run.result.budget.model_calls} of {run.result.budget.max_model_calls} model calls, {run.result.budget.search_calls} of {run.result.budget.max_search_calls} paper/web searches, {Math.round(run.result.budget.seconds / 60)} of {Math.round(run.result.budget.max_seconds / 60)} minutes.
+          {run.result.budget_exhausted && <span className="text-warn"> Stopped early: {run.result.budget_exhausted}.</span>}</p>
       )}
 
       {run.result && <ResultView r={run.result} body={run.result.answer} meta={run.result} question={run.question} projectId={run.project_id} />}
-      {run.status === "completed" && (
+      {RUN_FINISHED.includes(run.status) && (
         <div className="flex justify-end">
           <ButtonLink href={`/app/projects/${run.project_id}/reports/${run.id}`}><FileText className="size-4" /> Report and export</ButtonLink>
         </div>

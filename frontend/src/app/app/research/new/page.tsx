@@ -5,7 +5,7 @@ import { Suspense, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Link2, Paperclip, Plus, X } from "lucide-react";
 import { Badge, Button, Card, Field, PageHeader, cx, inputCls } from "@/components/ui";
-import { ACADEMIC_PROVIDERS, getDocuments, parseDomains, getProjects, routeQuestion, startResearch, uploadDocument, type Provider, type RouteResult, type RunMode, type SourceFilters } from "@/lib/api";
+import { ACADEMIC_PROVIDERS, getDocuments, parseDomains, getProjects, routeQuestion, startResearch, uploadDocument, type Provider, type RouteResult, type RunBudget, type RunMode, type SourceFilters } from "@/lib/api";
 import { runSession } from "@/components/ResearchRun";
 import { pickResult, type ModeId } from "@/lib/mock-data";
 import { MODES, modeById } from "@/lib/modes";
@@ -18,6 +18,13 @@ const ROUTED: Record<RouteResult["mode"], ModeId> = { quick: "quick", document: 
   comparative: "comparative", technical: "technical", fact_check: "factcheck", data: "data" };
 const MAX_MB = 25; // same limit the backend enforces
 const QUICK_PLAN = ["Understand the question", "Retrieve evidence from selected sources", "Draft answer with citations", "Validate every citation"];
+
+// Per-run budgets (workflow §2 "Select mode and budget"). The run stops as a partial report when one runs out.
+const BUDGETS: Record<string, { label: string; budget: RunBudget }> = {
+  small: { label: "Small: up to 10 min, 30 model calls, 8 searches", budget: { max_seconds: 600, max_model_calls: 30, max_search_calls: 8 } },
+  standard: { label: "Standard: up to 30 min, 60 model calls, 24 searches", budget: { max_seconds: 1800, max_model_calls: 60, max_search_calls: 24 } },
+  large: { label: "Large: up to 60 min, 150 model calls, 48 searches", budget: { max_seconds: 3600, max_model_calls: 150, max_search_calls: 48 } },
+};
 
 const DEFAULT_FILTERS: ResearchFilters = {
   dateFrom: "", dateTo: "", region: "", preferred: "", excluded: "", level: "Intermediate",
@@ -49,6 +56,7 @@ function Composer() {
   const [web, setWeb] = useState(false);
   const [peerReviewed, setPeerReviewed] = useState(false);
   const [preprints, setPreprints] = useState(true);
+  const [budget, setBudget] = useState("standard");
   const agentMode = ["deep", "academic", "comparative", "technical", "factcheck"].includes(mode);
 
   const f = (k: keyof ResearchFilters) => ({ value: filters[k], onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setFilters({ ...filters, [k]: e.target.value }) });
@@ -103,7 +111,7 @@ function Composer() {
         peer_reviewed_only: peerReviewed, domains: domains ?? [], exclude_domains: excluded ?? [] };
       try {
         const run = await startResearch(projectId, question.trim(), [...selected, ...uploaded].length ? [...selected, ...uploaded] : undefined,
-          { mode: mode === "factcheck" ? "fact_check" : mode as RunMode, providers, filters: sourceFilters, routing: routed });
+          { mode: mode === "factcheck" ? "fact_check" : mode as RunMode, providers, filters: sourceFilters, routing: routed, budget: BUDGETS[budget].budget });
         addSession(runSession(run));
         return router.push(`/app/projects/${projectId}/research/${run.id}`);
       } catch (err) { setSubmitting(false); return setError((err as Error).message); }
@@ -195,6 +203,11 @@ function Composer() {
                   <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={preprints && !peerReviewed} disabled={peerReviewed} onChange={(e) => setPreprints(e.target.checked)} />
                   Include preprints</label>
               </div>
+              <label className="mt-3 flex flex-col gap-1 text-sm"><span className="font-medium">Run budget</span>
+                <select className={inputCls} value={budget} onChange={(e) => setBudget(e.target.value)}>
+                  {Object.entries(BUDGETS).map(([k, b]) => <option key={k} value={k}>{b.label}</option>)}
+                </select>
+                <span className="text-xs text-muted">If a limit is reached the run stops and reports what it found so far, marked as partial.</span></label>
               <p className="mt-1 text-xs text-muted">Found sources are added to this project with their DOI or link, and cited like your files. Date and domain filters are under Filters below.</p>
             </fieldset>
           )}

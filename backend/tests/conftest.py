@@ -55,6 +55,9 @@ class FakeLitellm:
 @pytest.fixture
 def fake(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    from ai_engine import config as engine_config, engine as engine_mod
+    monkeypatch.setattr(engine_config, "DATA_DIR", tmp_path)  # research checkpoints go here too
+    monkeypatch.setattr(engine_mod, "_saver", None)
     monkeypatch.setattr(gw_config, "GEMINI_API_KEY", "test-key")
     monkeypatch.setattr(gw_config, "CLOUD_RETRIES", 0, raising=False)
     lite = FakeLitellm()

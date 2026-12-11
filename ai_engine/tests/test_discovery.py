@@ -52,7 +52,7 @@ def test_research_calls_discover_and_cites_fetched_source(eng, pdf):
     assert asked == ["Why do stomata close during drought?"]
     assert r["citations"] and r["citations"][0]["doc_id"] == "paper1"
     steps = [e.get("step") for e in events if e["type"] == "status"]
-    assert steps[:3] == ["discover", "discover", "retrieve"]
+    assert steps[:3] == ["dispatch", "discover", "synthesize"]
     assert [e["added"] for e in events if e["type"] == "sources"] == [1]
 
 

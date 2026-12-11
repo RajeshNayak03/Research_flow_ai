@@ -1,10 +1,19 @@
-"""LangGraph research workflow: plan -> discover -> retrieve -> synthesize -> verify -> (bounded loop) ->
-contradictions -> report."""
+"""Research supervisor (workflow §8) as a checkpointed LangGraph graph.
+
+plan -> supervisor dispatches one subtask per query, at most SUBTASK_CONCURRENCY at once (each subtask: discover
+papers/web for its query, then hybrid retrieval) -> synthesize -> verify -> if evidence is weak and loops and budget
+remain: refine queries and dispatch again -> contradictions -> comparison (comparative mode) -> report.
+
+Every step is checkpointed by the caller's LangGraph checkpointer, so a run cut off by a restart or a transient
+failure resumes from its last finished step instead of starting over (engine.run_research(resume=True)).
+Progress events are short status lines, never hidden reasoning."""
 import json
+import operator
 import re
-from typing import Callable, TypedDict
+from typing import Annotated, Callable, TypedDict
 
 from langgraph.graph import END, StateGraph
+from langgraph.types import Send
 
 from .. import config
 from ..llm import complete
@@ -12,6 +21,7 @@ from ..rag.answer import generate, relevant
 from ..rag.citations import claims as split_claims, context_block, cited_ids, label, strip_invalid
 from ..rag.rewrite import rewrite_query
 from ..retrieval.hybrid import hybrid_search
+from . import budget as budgets
 from .evidence import find_contradictions
 from .verify import verify_claims
 
@@ -47,23 +57,46 @@ class Cancelled(Exception):
     """Raised between steps once the caller sets the cancel event."""
 
 
+def _best(a: dict | None, b: dict | None) -> dict:
+    """Merge passages found by parallel subtasks: keep each chunk once, with its best reranker score."""
+    out = dict(a or {})
+    for k, p in (b or {}).items():
+        if k not in out or p["score"] > out[k]["score"]:
+            out[k] = p
+    return out
+
+
+def _scope(a: list[str] | None, b: list[str] | None) -> list[str] | None:
+    """None means "every document in the project" and stays that way; a chosen list grows with fetched sources."""
+    if a is None:
+        return None
+    return list(dict.fromkeys([*a, *(b or [])]))
+
+
 class State(TypedDict, total=False):
     project_id: str
     question: str
     subquestions: list[str] | None  # approved plan; None = let the planner propose one
-    doc_ids: list[str] | None
+    doc_ids: Annotated[list[str] | None, _scope]
     allow_cloud: bool
     mode: str  # deep | academic | comparative | technical (MS §5.3)
     max_loops: int
     loops: int
-    queries: list[str]
-    passages: dict  # chunk id -> passage, accumulated across loops
+    queries: list[str]  # the queries the supervisor dispatches next
+    searched: Annotated[list[str], operator.add]  # every query a subtask finished, in order
+    passages: Annotated[dict, _best]  # chunk id -> passage, accumulated across subtasks and loops
     result: dict
     claims: list[dict]
     evidence: list[dict]  # labelled passages the current answer was written from
     contradictions: list[dict]
     kept: bool  # synthesize kept the previous answer, so its claims stand
     comparison: dict | None  # comparative mode: {items, dimensions, cells: [{item, dimension, text, evidence_ids, verdict}]}
+
+
+class Subtask(TypedDict):
+    project_id: str
+    query: str
+    doc_ids: list[str] | None
 
 
 def _json_list(text: str, key: str) -> list[str]:
@@ -85,58 +118,62 @@ def propose_plan(question: str, mode: str = "deep") -> list[str]:
 
 def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None,
                 discover: Callable[[str], dict] | None = None):
-    def check():
-        # shortcut: cancel lands between steps; a model call already running finishes first.
+    """Uncompiled graph; the engine compiles it with a checkpointer."""
+
+    def guard():
+        # shortcut: cancel and the time budget land between steps; a model call already running finishes first.
         if cancel is not None and cancel.is_set():
             raise Cancelled()
+        if (b := budgets.current.get()) is not None:
+            b.check()
 
     def plan(s: State):
-        check()
+        guard()
         subs = s.get("subquestions")
         if subs is None:
             emit({"type": "status", "step": "plan", "message": "Planning sub-questions"})
             subs = propose_plan(s["question"], s.get("mode", "deep"))
         emit({"type": "plan", "subquestions": subs})
-        return {"queries": [s["question"], *subs], "loops": 0, "passages": {}}
+        emit({"type": "status", "step": "dispatch",
+              "message": f"Searching {len(subs) + 1} queries, up to {config.SUBTASK_CONCURRENCY} at a time"})
+        return {"queries": [s["question"], *subs], "loops": 0}
 
-    def find_sources(s: State):
-        """Source-discovery tool: fetch papers/web results for each query into the project (when enabled)."""
-        check()
-        if discover is None:
-            return {}
-        emit({"type": "status", "step": "discover", "message": "Searching papers and the web"})
-        new: list[str] = []
-        for q in s["queries"]:
-            check()
+    def dispatch(s: State):
+        """Supervisor: one independent subtask per query; LangGraph runs them concurrently (max_concurrency)."""
+        if not s.get("queries"):
+            return "synthesize"
+        return [Send("subtask", {"project_id": s["project_id"], "query": q, "doc_ids": s.get("doc_ids")})
+                for q in s["queries"]]
+
+    def subtask(t: Subtask):
+        """Tools for one query: source discovery (papers/web, when enabled), then hybrid retrieval with reranking."""
+        guard()
+        q, doc_ids, new = t["query"], t["doc_ids"], []
+        if discover is not None:
+            if (b := budgets.current.get()) is not None:
+                b.search_call()
             found = discover(q)
-            new += found["doc_ids"]
+            new = found["doc_ids"]
             failed = f" ({', '.join(found['errors'])} unavailable)" if found["errors"] else ""
-            emit({"type": "sources", "query": q, "added": len(found["doc_ids"]), "titles": found["titles"][:5],
+            emit({"type": "sources", "query": q, "added": len(new), "titles": found["titles"][:5],
                   "counts": found["counts"], "errors": found["errors"]})
-            emit({"type": "status", "step": "discover",
-                  "message": f"Added {len(found['doc_ids'])} new source(s) for \"{q[:80]}\"{failed}"})
-        # A run limited to chosen documents still searches the sources it just fetched.
-        return {"doc_ids": [*s["doc_ids"], *new]} if s.get("doc_ids") else {}
-
-    def retrieve(s: State):
-        check()
-        emit({"type": "status", "step": "retrieve", "message": f"Searching {len(s['queries'])} queries"})
-        found = dict(s["passages"])
-        for q in s["queries"]:
-            check()
-            emit({"type": "search", "query": q})
-            for p in relevant(hybrid_search(store, reranker, s["project_id"], [q], doc_ids=s.get("doc_ids"))):
-                if p["id"] not in found or p["score"] > found[p["id"]]["score"]:
-                    found[p["id"]] = p
-        emit({"type": "evidence", "count": len(found)})
-        return {"passages": found}
+            emit({"type": "status", "step": "discover", "message": f"Added {len(new)} new source(s) for \"{q[:80]}\"{failed}"})
+            if doc_ids is not None:  # a run limited to chosen documents still searches the sources it just fetched
+                doc_ids = [*doc_ids, *new]
+        guard()
+        emit({"type": "search", "query": q})
+        found = {}
+        for p in relevant(hybrid_search(store, reranker, t["project_id"], [q], doc_ids=doc_ids)):
+            found = _best(found, {p["id"]: p})
+        return {"passages": found, "doc_ids": new, "searched": [q]}
 
     def synthesize(s: State):
-        check()
+        guard()
+        emit({"type": "evidence", "count": len(s.get("passages") or {})})
         emit({"type": "status", "step": "synthesize", "message": "Writing a cited answer"})
         # shortcut: reranker scores from different sub-queries are compared directly; good enough
         # to pick the top passages, revisit if evaluation shows sub-questions being starved.
-        top = sorted(s["passages"].values(), key=lambda p: p["score"], reverse=True)[:MAX_EVIDENCE]
+        top = sorted((s.get("passages") or {}).values(), key=lambda p: p["score"], reverse=True)[:MAX_EVIDENCE]
         evidence = label(top)
         new = generate(s["question"], evidence, s.get("allow_cloud", False), s.get("mode"))
         emit({"type": "status", "step": "synthesize", "message": _DRAFT[new["status"]]})
@@ -147,9 +184,10 @@ def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None,
         return {"result": new, "evidence": evidence, "kept": False}
 
     def verify(s: State):
-        check()
+        guard()
         if s.get("kept"):
             return {}
+        emit({"type": "phase", "phase": "verifying"})
         emit({"type": "status", "step": "verify", "message": "Checking each claim against its citation"})
         r = s["result"]
         if r["status"] != "answered":
@@ -161,7 +199,8 @@ def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None,
         return {"claims": checked}
 
     def refine(s: State):
-        check()
+        guard()
+        emit({"type": "phase", "phase": "running"})
         # [E#] labels mean nothing to a search provider, so they are stripped from claims and queries.
         weak = [_EID.sub("", c["text"]).strip() for c in s["claims"] if c["verdict"] in ("unsupported", "unverified")]
         if not weak:  # no answer at all: rephrase the question rather than ask for queries about nothing
@@ -179,7 +218,7 @@ def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None,
 
     def contradictions(s: State):
         """Sources that disagree, over the passages the final answer was written from (workflow §10)."""
-        check()
+        guard()
         if s["result"]["status"] != "answered":
             return {"contradictions": []}
         emit({"type": "status", "step": "contradictions", "message": "Looking for sources that disagree"})
@@ -189,7 +228,7 @@ def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None,
 
     def compare(s: State):
         """Comparative mode: an items x dimensions table; every cell cites passages and is verified like a claim."""
-        check()
+        guard()
         if s.get("mode") != "comparative" or s["result"]["status"] != "answered" or not s.get("evidence"):
             return {"comparison": None}
         emit({"type": "status", "step": "compare", "message": "Building the comparison table"})
@@ -205,19 +244,18 @@ def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None,
         return "contradictions"
 
     g = StateGraph(State)
-    for name, fn in [("plan", plan), ("discover", find_sources), ("retrieve", retrieve), ("synthesize", synthesize),
-                     ("verify", verify), ("refine", refine), ("contradictions", contradictions), ("compare", compare)]:
+    for name, fn in [("plan", plan), ("subtask", subtask), ("synthesize", synthesize), ("verify", verify),
+                     ("refine", refine), ("contradictions", contradictions), ("compare", compare)]:
         g.add_node(name, fn)
     g.set_entry_point("plan")
-    g.add_edge("plan", "discover")
-    g.add_edge("discover", "retrieve")
-    g.add_edge("retrieve", "synthesize")
+    g.add_conditional_edges("plan", dispatch, ["subtask", "synthesize"])
+    g.add_edge("subtask", "synthesize")
     g.add_edge("synthesize", "verify")
     g.add_conditional_edges("verify", route, {"refine": "refine", "contradictions": "contradictions"})
+    g.add_conditional_edges("refine", dispatch, ["subtask", "synthesize"])
     g.add_edge("contradictions", "compare")
     g.add_edge("compare", END)
-    g.add_edge("refine", "discover")
-    return g.compile()
+    return g
 
 
 def comparison_table(question: str, evidence: list[dict], allow_cloud: bool = False) -> dict | None:
@@ -242,9 +280,11 @@ def comparison_table(question: str, evidence: list[dict], allow_cloud: bool = Fa
     return {"items": items, "dimensions": dims, "cells": kept, "dropped": len(checked) - len(kept)} if kept else None
 
 
-def report(state: State) -> dict:
-    """Final report: only verified claims keep their place; the rest are listed as limitations."""
-    r, checked = state["result"], state.get("claims", [])
+def report(state: State, exhausted: str | None = None) -> dict:
+    """Final report: only verified claims keep their place; the rest are listed as limitations.
+    exhausted: why the run's budget ran out; the report is then built from the last checkpoint and is partial."""
+    r = state.get("result") or {"status": "insufficient_evidence", "citations": [], "answer": ""}
+    checked = state.get("claims", []) if state.get("result") else []
     # "unverified" means the verifier itself failed; those claims keep their valid citations but are flagged.
     kept = [c for c in checked if c["verdict"] in ("supported", "partial", "contradicted", "unverified")]
     dropped = [c for c in checked if c not in kept]
@@ -252,7 +292,10 @@ def report(state: State) -> dict:
     if r["status"] != "answered":
         status = "insufficient_evidence"
     else:
-        status = "completed" if not dropped and not unverified else "partial"
+        status = "completed" if not dropped and not unverified and not exhausted else "partial"
+    if r["status"] == "answered" and exhausted and not checked:
+        # Budget ran out between writing and checking: nothing unchecked is presented as a finding.
+        dropped = [{"text": c["text"], "reason": "not checked before the budget ran out"} for c in split_claims(r["answer"])]
     contra = state.get("contradictions", [])
     used = {i for c in kept for i in c["evidence_ids"]}
     # Passages behind a contradiction are cited too, even if the answer text doesn't use them.
@@ -270,7 +313,8 @@ def report(state: State) -> dict:
         + [{k: e.get(k) for k in keep} for e in state.get("evidence", []) if e["evidence_id"] in extra],
         "contradictions": contra,
         "comparison": table,
-        "limitations": [f"Removed, could not be verified ({c['reason']}): {c['text']}" for c in dropped]
+        "limitations": ([f"Stopped early: {exhausted}. This report is built from the steps that finished."] if exhausted else [])
+        + [f"Removed, could not be verified ({c['reason']}): {c['text']}" for c in dropped]
         + [f"Not independently verified: {c['text']}" for c in unverified]
         + (["The model's answer cited none of the passages, so it was not used."] if r["status"] == "uncited"
            else ["No passage in the searched sources answered the question."] if status == "insufficient_evidence" else [])

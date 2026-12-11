@@ -167,7 +167,9 @@ def blocks(run, docs: dict, style: str) -> list[tuple[str, str]]:
         b += [("p", para) for para in (res.get("answer") or "").split("\n") if para.strip()]
         if res.get("claims"):
             b.append(("h2", "Claim checks"))
-            b += [("li", f"{c['text']} ({c['verdict']}{': ' + c['reason'] if c.get('reason') else ''})") for c in res["claims"]]
+            b += [("li", f"{c['text']} ({c['verdict']}{': ' + c['reason'] if c.get('reason') else ''})"
+                   + (" Sources: " + ", ".join(f"[{s['citation']}] {s['stance']}" for s in c["stances"]) + "." if c.get("stances") else ""))
+                  for c in res["claims"]]
         if res.get("contradictions"):
             b.append(("h2", "Where sources disagree"))
             for c in res["contradictions"]:

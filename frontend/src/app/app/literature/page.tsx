@@ -3,7 +3,8 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, Loader2, Sparkles } from "lucide-react";
-import { Button, Card, PageHeader, StateView, Toast, inputCls } from "@/components/ui";
+import { Button, Card, PageHeader, StateView, Tabs, Toast, inputCls } from "@/components/ui";
+import { ScreeningPanel, ThemesPanel } from "@/components/ReviewPanels";
 import { extractTable, getEvidenceTable, getProjects, getRuns, type TableCell, type TableField, type TableRow } from "@/lib/api";
 import { csvCell, download } from "@/lib/citations";
 import { useToast } from "@/lib/use-toast";
@@ -33,6 +34,7 @@ export default function Literature() {
     onError: (e) => show((e as Error).message),
   });
   const [asc, setAsc] = useState(false);
+  const [tab, setTab] = useState<"screen" | "themes" | "table">("screen");
   const rows = useMemo(() => [...(table.data ?? [])].sort((a, b) => { // unknown years last either way
     const ya = a.doc.source?.year, yb = b.doc.source?.year;
     return ya == null ? (yb == null ? 0 : 1) : yb == null ? -1 : asc ? ya - yb : yb - ya;
@@ -53,10 +55,16 @@ export default function Literature() {
 
   return (
     <div className="mx-auto max-w-6xl">
-      <PageHeader title="Literature review" sub="Compare the papers and documents in a project, and see where sources disagree. Every value links to the passage it came from."
+      <PageHeader title="Literature review" sub="Screen sources against your criteria, find themes and gaps, compare studies and see where they disagree. Every value links to the passage it came from."
         actions={<label className="flex items-center gap-2 text-sm"><span className="text-muted">Project</span>
           <select className={inputCls} value={pid} onChange={(e) => setChosen(e.target.value)}>{projects.data?.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>} />
 
+      <Tabs label="Review steps" value={tab} onChange={setTab} tabs={[
+        { id: "screen", label: "Screening" }, { id: "themes", label: "Themes and gaps" }, { id: "table", label: "Comparison and disagreements" }]} />
+      <div className="mt-4" role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
+      {tab === "screen" && <ScreeningPanel key={pid} pid={pid} notify={show} />}
+      {tab === "themes" && <ThemesPanel key={pid} pid={pid} notify={show} />}
+      {tab === "table" && <>
       <Card className="p-0">
         <div className="flex flex-wrap items-center gap-3 border-b border-line p-4">
           <h2 className="mr-auto font-semibold">Study comparison table</h2>
@@ -101,6 +109,8 @@ export default function Literature() {
           </ul>
         )}
       </Card>
+      </>}
+      </div>
       <Toast message={toast} />
     </div>
   );

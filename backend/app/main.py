@@ -43,6 +43,15 @@ async def lifespan(_: FastAPI):
         for d in db.query(Document).filter(Document.extraction.isnot(None)):
             if d.extraction.get("status") == "running":
                 d.extraction = {"status": "failed", "error": "Interrupted by a server restart. Extract again."}
+        for d in db.query(Document).filter(Document.screening.isnot(None)):
+            if d.screening.get("status") == "running":
+                d.screening = None  # back to "not screened"
+        for d in db.query(Document).filter(Document.integrity.isnot(None)):
+            if d.integrity.get("status") == "running":
+                d.integrity = None
+        for p in db.query(Project).filter(Project.review.isnot(None)):
+            if p.review.get("status") == "running":
+                p.review = {"status": "failed", "error": "Interrupted by a server restart. Run it again."}
         db.commit()
     yield
 
@@ -490,11 +499,28 @@ def _research_result(pid: str, item: dict) -> dict:
         text = "I couldn't find enough evidence in the searched sources to answer this."
     ids = {c["evidence_id"]: c["n"] for c in cites}
     claims = [{"text": rag.number_claim(c["text"], ids), "verdict": c["verdict"], "reason": c.get("reason", ""),
-               "citations": [ids[i] for i in c.get("evidence_ids", []) if i in ids]} for c in item.get("claims", [])]
+               "citations": [ids[i] for i in c.get("evidence_ids", []) if i in ids],
+               "stances": [{"citation": ids[i], "stance": st} for i, st in (c.get("stances") or {}).items() if i in ids]}
+              for c in item.get("claims", [])]
     contradictions = [{"topic": c["topic"], "sides": [{"citation": ids[s["evidence_id"]], "position": s["position"]}
                                                       for s in c["sides"] if s["evidence_id"] in ids]} for c in contra]
     return _save(pid, "deep", text, cites, item.get("model"), item["status"], claims=claims,
-                 limitations=item.get("limitations", []), contradictions=contradictions)
+                 limitations=item.get("limitations", []) + _integrity_notes(cites), contradictions=contradictions)
+
+
+def _integrity_notes(cites: list[dict]) -> list[str]:
+    """A cited source with a retraction or expression of concern on record (from the last Crossref check)."""
+    out = []
+    with dbm.SessionLocal() as s:
+        for did in dict.fromkeys(c["document_id"] for c in cites):
+            d = s.get(Document, did)
+            for u in ((d and d.integrity) or {}).get("updates", []):
+                if u["kind"] in ("retraction", "concern"):
+                    what = "was retracted" if u["kind"] == "retraction" else "has an expression of concern"
+                    out.append(f"{d.filename} {what}" + (f" ({u['date']})" if u.get("date") else "")
+                               + "; treat what it says with caution.")
+                    break
+    return out
 
 
 FACT_TEXT = {"supported": "The searched sources support this claim.",
@@ -509,7 +535,7 @@ def _fact_result(pid: str, item: dict) -> dict:
     evidence = [{"citation": ids[e["evidence_id"]], "relation": e["relation"], "rationale": e["rationale"]}
                 for e in item["evidence"] if e["evidence_id"] in ids]
     return _save(pid, "fact_check", FACT_TEXT[item["verdict"]], cites, item.get("model"), item["status"],
-                 limitations=item["limitations"], verdict=item["verdict"], evidence=evidence)
+                 limitations=item["limitations"] + _integrity_notes(cites), verdict=item["verdict"], evidence=evidence)
 
 
 @api.post("/research", status_code=201)
@@ -658,6 +684,34 @@ def get_table(pid: str, user: User = Depends(current_user), db: DB = Depends(get
 
 
 # ---------- reference library (MS §5.9, API §9 /projects/{pid}/references) ----------
+_DUP_REASON = {"doi": "Same DOI", "arxiv": "Same arXiv paper (another version)", "title": "Same title", "url": "Same link"}
+
+
+def _title(d: Document) -> str:
+    return d.filename if d.source else d.filename.rsplit(".", 1)[0]
+
+
+def _duplicates(docs: list[Document]) -> dict[str, tuple[str, str]]:
+    """doc id -> (earlier doc id, reason) for sources that are the same work: same DOI, arXiv id (any version),
+    link or title, or a nearly identical title (e.g. a preprint and its published version with a reworded
+    subtitle). Identical files are already refused at upload (same SHA-256)."""
+    import difflib
+    import re
+    ident = {d.id: discovery.keys({"doi": (d.source or {}).get("doi"), "url": (d.source or {}).get("url"), "title": _title(d)})
+             for d in docs}
+    norm = {d.id: re.sub(r"\W+", " ", _title(d).lower()).strip() for d in docs}
+    out = {}
+    for i, d in enumerate(docs):
+        for o in docs[:i]:
+            if same := ident[o.id] & ident[d.id]:
+                out[d.id] = (o.id, _DUP_REASON[min(same).split(":", 1)[0]])
+                break
+            a, b = norm[o.id], norm[d.id]
+            if min(len(a), len(b)) >= 20 and difflib.SequenceMatcher(None, a, b).ratio() >= 0.9:
+                out[d.id] = (o.id, "Nearly the same title")
+                break
+    return out
+
 def _library(db: DB, pid: str) -> list[Document]:
     return db.query(Document).filter_by(project_id=pid, status="ready").order_by(Document.created_at).all()
 
@@ -672,15 +726,14 @@ def references(pid: str, style: Literal["apa", "ieee"] = "apa", user: User = Dep
     for (res,) in db.query(ResearchRun.result).filter_by(project_id=pid, status="completed"):
         for did in {c["document_id"] for c in (res or {}).get("citations", [])}:
             cited[did] = cited.get(did, 0) + 1
-    ident = {d.id: discovery.keys({"doi": (d.source or {}).get("doi"), "url": (d.source or {}).get("url"),
-                             "title": d.filename if d.source else d.filename.rsplit(".", 1)[0]})
-             for d in docs}
+    dups = _duplicates(docs)
     out = []
-    for i, d in enumerate(docs):
-        dup = next((o.id for o in docs[:i] if ident[o.id] & ident[d.id]), None)
+    for d in docs:
+        dup = dups.get(d.id)
         out.append({"document_id": d.id, "title": d.filename, "kind": d.kind, "source": d.source,
                     "reference": export.reference({"document_id": d.id, "filename": d.filename}, d, style),
-                    "missing": export.missing(d), "cited_in": cited.get(d.id, 0), "duplicate_of": dup})
+                    "missing": export.missing(d), "cited_in": cited.get(d.id, 0),
+                    "duplicate_of": dup and dup[0], "duplicate_reason": dup and dup[1], "integrity": d.integrity})
     return {"items": out}
 
 
@@ -693,6 +746,188 @@ def export_references(pid: str, format: Literal["bib", "ris"] = "bib", user: Use
     data = (export.bibtex if format == "bib" else export.ris)(cites, docs).encode()
     return Response(data, media_type=export.MEDIA[format],
                     headers={"Content-Disposition": f'attachment; filename="{export.filename(p.name, format)}"'})
+
+
+# ---------- literature review: screening, themes and gaps, retraction checks (workflow §9, §10) ----------
+Criterion = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=300)]
+
+
+class CriteriaIn(BaseModel):
+    inclusion: list[Criterion] = Field(min_length=1, max_length=20)
+    exclusion: list[Criterion] = Field(default=[], max_length=20)
+
+
+class ScreenIn(BaseModel):
+    redo: bool = False  # screen again the documents the model already decided (never your own decisions)
+
+
+class DecisionIn(BaseModel):
+    decision: Literal["include", "exclude", "unsure"] | None  # None: clear your decision
+    reason: str = Field(default="", max_length=500)
+
+
+class ReviewIn(BaseModel):
+    document_ids: list[str] | None = Field(default=None, max_length=100)
+
+
+def _screen_pool(db: DB, pid: str) -> tuple[list[Document], dict]:
+    docs = _library(db, pid)
+    dups = _duplicates(docs)
+    return [d for d in docs if d.id not in dups], dups
+
+
+def _prisma(db: DB, pid: str) -> dict:
+    """Counts for a PRISMA-style flow: identified -> duplicates removed -> screened -> excluded / included."""
+    every = db.query(Document).filter_by(project_id=pid).all()
+    docs = _library(db, pid)
+    pool, dups = _screen_pool(db, pid)
+    dec = [(d.screening or {}).get("decision") for d in pool]
+    reasons: dict[str, int] = {}
+    for d in pool:
+        if (d.screening or {}).get("decision") == "exclude":
+            r = d.screening.get("criterion") or d.screening.get("reason") or "No reason given"
+            reasons[r] = reasons.get(r, 0) + 1
+    by = {"databases": sum(d.kind == "paper" for d in every), "web": sum(d.kind == "web" for d in every)}
+    by["uploads"] = len(every) - by["databases"] - by["web"]
+    return {"identified": len(every), "identified_by": by, "not_retrieved": len(every) - len(docs),
+            "duplicates": len(dups), "screened": len(pool), "excluded": dec.count("exclude"), "excluded_by": reasons,
+            "included": dec.count("include"), "unsure": dec.count("unsure"), "not_screened": dec.count(None)}
+
+
+@api.put("/projects/{pid}/criteria")
+def set_criteria(pid: str, body: CriteriaIn, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """Save the review's inclusion and exclusion criteria. The model's earlier screening decisions were made
+    against the old criteria, so they are cleared; your own decisions stay."""
+    p = own_project(db, user, pid)
+    p.criteria = body.model_dump()
+    for d in db.query(Document).filter_by(project_id=pid):
+        if (d.screening or {}).get("by") == "model":
+            d.screening = None
+    db.commit()
+    return p.criteria
+
+
+def _screen_job(pid: str, doc_ids: list[str], criteria: dict, allow_cloud: bool) -> None:
+    for did in doc_ids:  # one at a time, like the comparison table: the local model handles one request well
+        with dbm.SessionLocal() as s:
+            title = s.get(Document, did).filename
+        try:
+            out = {**ai_engine.screen_document(pid, did, title, criteria["inclusion"], criteria["exclusion"], allow_cloud),
+                   "by": "model"}
+        except Exception:
+            out = {"status": "failed", "decision": None, "error": "Screening failed. Check that Ollama is running."}
+        with dbm.SessionLocal() as s:
+            d = s.get(Document, did)
+            if d and (d.screening or {}).get("status") == "running":  # not deleted or decided by you meanwhile
+                d.screening = out
+                s.commit()
+
+
+@api.post("/projects/{pid}/screening", status_code=202)
+def start_screening(pid: str, body: ScreenIn, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """Model screening of every non-duplicate source against the criteria, in the background. Your own
+    decisions are never overwritten."""
+    p = own_project(db, user, pid)
+    if not p.criteria:
+        raise HTTPException(409, "Add inclusion criteria first.")
+    pool, _ = _screen_pool(db, pid)
+    todo = [d for d in pool if (d.screening or {}).get("by") != "user" and (d.screening or {}).get("status") != "running"
+            and (body.redo or not d.screening or d.screening.get("status") == "failed")]
+    for d in todo:
+        d.screening = {"status": "running", "decision": None}
+    db.commit()
+    if todo:
+        threading.Thread(target=_screen_job, args=(pid, [d.id for d in todo], p.criteria, p.allow_cloud_for_documents),
+                         daemon=True).start()
+    return {"started": len(todo)}
+
+
+@api.patch("/documents/{did}/screening")
+def decide(did: str, body: DecisionIn, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """Your decision for one source; it overrides the model's and is kept when screening runs again."""
+    d = own_doc(db, user, did)
+    d.screening = None if body.decision is None else {
+        "decision": body.decision, "reason": body.reason.strip(), "criterion": "", "by": "user",
+        "model": d.screening if (d.screening or {}).get("by") == "model" else (d.screening or {}).get("model")}
+    db.commit()
+    return {"screening": d.screening}
+
+
+@api.get("/projects/{pid}/screening")
+def get_screening(pid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    p = own_project(db, user, pid)
+    docs = _library(db, pid)
+    dups = _duplicates(docs)
+    return {"criteria": p.criteria, "prisma": _prisma(db, pid),
+            "items": [doc_out(d) | {"screening": d.screening, "duplicate_of": dups.get(d.id, (None,))[0],
+                                    "duplicate_reason": dups.get(d.id, (None, None))[1]} for d in docs]}
+
+
+def _review_job(pid: str, doc_ids: list[str], allow_cloud: bool) -> None:
+    try:
+        out = {"status": "done", **ai_engine.review_themes(pid, doc_ids, allow_cloud), "built_at": dbm.now().isoformat()}
+    except Exception:
+        out = {"status": "failed", "error": "Finding themes failed. Check that Ollama is running, then try again."}
+    with dbm.SessionLocal() as s:
+        if p := s.get(Project, pid):
+            p.review = out
+            s.commit()
+
+
+@api.post("/projects/{pid}/review", status_code=202)
+def start_review(pid: str, body: ReviewIn, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """Themes across sources and the gaps between them. Uses the included sources once screening has included
+    any, otherwise every non-duplicate source."""
+    p = own_project(db, user, pid)
+    if (p.review or {}).get("status") == "running":
+        raise HTTPException(409, "Themes are already being found.")
+    pool, _ = _screen_pool(db, pid)
+    if body.document_ids is not None:
+        pool = [d for d in pool if d.id in set(body.document_ids)]
+    elif included := [d for d in pool if (d.screening or {}).get("decision") == "include"]:
+        pool = included
+    if len(pool) < 2:
+        raise HTTPException(409, "Themes need at least two sources. Include another one in screening."
+                            if body.document_ids is None and len(pool) == 1 and len(_screen_pool(db, pid)[0]) > 1
+                            else "Themes need at least two sources.")
+    p.review = {"status": "running", "sources": len(pool)}
+    db.commit()
+    threading.Thread(target=_review_job, args=(pid, [d.id for d in pool], p.allow_cloud_for_documents), daemon=True).start()
+    return {"review": p.review}
+
+
+@api.get("/projects/{pid}/review")
+def get_review(pid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    return {"review": own_project(db, user, pid).review}
+
+
+def _integrity_job(doc_ids: list[str]) -> None:
+    import external_apis
+    for did in doc_ids:
+        with dbm.SessionLocal() as s:
+            doi = ((s.get(Document, did).source) or {}).get("doi")
+        try:
+            out = {"checked_at": dbm.now().isoformat(), "updates": external_apis.updates(doi)}
+        except Exception as e:  # network or Crossref error: say so, never report "no retraction"
+            out = {"checked_at": dbm.now().isoformat(), "error": f"Crossref check failed ({type(e).__name__})."}
+        with dbm.SessionLocal() as s:
+            if d := s.get(Document, did):
+                d.integrity = out
+                s.commit()
+
+
+@api.post("/projects/{pid}/integrity", status_code=202)
+def check_integrity(pid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """Check every source with a DOI against Crossref for retractions, corrections and expressions of concern
+    (publisher notices and Retraction Watch). Only DOIs leave the server, never document text."""
+    own_project(db, user, pid)
+    todo = [d for d in _library(db, pid) if (d.source or {}).get("doi") and (d.integrity or {}).get("status") != "running"]
+    for d in todo:
+        d.integrity = {"status": "running"}
+    db.commit()
+    if todo:
+        threading.Thread(target=_integrity_job, args=([d.id for d in todo],), daemon=True).start()
+    return {"started": len(todo)}
 
 
 # ---------- report export (MS §5.15, API §11) ----------

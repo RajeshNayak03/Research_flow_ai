@@ -1,10 +1,10 @@
 "use client";
 import { useState } from "react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
-import { Copy, Download } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Copy, Download, Loader2, ShieldCheck } from "lucide-react";
 import { Badge, Button, Card, PageHeader, StateView, Toast, cx, inputCls } from "@/components/ui";
-import { getProjects, getReferences, referencesExportUrl, type Reference } from "@/lib/api";
+import { checkRetractions, getProjects, getReferences, referencesExportUrl, type Reference } from "@/lib/api";
 import { useToast } from "@/lib/use-toast";
 
 const TYPE: Record<string, string> = { paper: "Paper", web: "Web", pdf: "Upload", docx: "Upload", txt: "Upload" };
@@ -18,7 +18,18 @@ export default function Citations() {
   const [style, setStyle] = useState<"apa" | "ieee">("apa");
   const [q, setQ] = useState("");
   const [toast, show] = useToast();
-  const refs = useQuery({ queryKey: ["references", pid, style], queryFn: () => getReferences(pid, style), enabled: !!pid });
+  const qc = useQueryClient();
+  const refs = useQuery({
+    queryKey: ["references", pid, style], queryFn: () => getReferences(pid, style), enabled: !!pid,
+    refetchInterval: (q) => (q.state.data?.some((r) => r.integrity?.status === "running") ? 2000 : false),
+  });
+  const check = useMutation({
+    mutationFn: () => checkRetractions(pid),
+    onSuccess: (r) => { show(r.started ? `Checking ${r.started} DOI(s) with Crossref` : "No source has a DOI to check"); qc.invalidateQueries({ queryKey: ["references", pid] }); },
+    onError: (e) => show((e as Error).message),
+  });
+  const checking = (refs.data ?? []).some((r) => r.integrity?.status === "running");
+  const flagged = (refs.data ?? []).filter((r) => r.integrity?.updates?.some((u) => u.kind === "retraction" || u.kind === "concern")).length;
   const list = (refs.data ?? []).filter((r) => r.reference.toLowerCase().includes(q.toLowerCase()));
   const dups = (refs.data ?? []).filter((r) => r.duplicate_of).length;
 
@@ -29,6 +40,8 @@ export default function Citations() {
     <div className="mx-auto max-w-5xl">
       <PageHeader title="Citation manager" sub="Every processed source in a project, formatted from its real metadata. Nothing missing is guessed."
         actions={<>
+          <Button variant="secondary" onClick={() => check.mutate()} disabled={check.isPending || checking}>
+            {checking ? <Loader2 className="size-4 animate-spin" /> : <ShieldCheck className="size-4" />}Check retractions</Button>
           <a className={link} href={referencesExportUrl(pid, "bib")} download><Download className="size-4" /> BibTeX</a>
           <a className={link} href={referencesExportUrl(pid, "ris")} download><Download className="size-4" /> RIS</a>
         </>} />
@@ -49,7 +62,8 @@ export default function Citations() {
         </Card>
       )}
       {refs.data && refs.data.length > 0 && (
-        <p className="mt-3 text-sm text-muted">{dups ? `${dups} possible duplicate(s): same DOI or title as another source.` : `No duplicate references among ${refs.data.length} sources.`} Retraction status is not checked yet.</p>
+        <p className="mt-3 text-sm text-muted">{dups ? `${dups} possible duplicate(s).` : `No duplicate references among ${refs.data.length} sources.`}{" "}
+          {flagged ? `${flagged} source(s) retracted or under an expression of concern.` : refs.data.some((r) => r.integrity?.checked_at) ? "No retractions found for the sources checked." : "Retractions not checked yet: Check retractions asks Crossref (publisher notices and Retraction Watch) about each DOI. Sources without a DOI can't be checked."}</p>
       )}
       <Toast message={toast} />
     </div>
@@ -65,7 +79,14 @@ function Row({ r, pid, all, onCopy }: { r: Reference; pid: string; all: Referenc
         <p className="mt-1 flex flex-wrap gap-x-3 text-xs">
           <span className={r.missing.length ? "text-warn" : "text-success"}>{r.missing.length ? `Missing: ${r.missing.join(", ")}` : "Authors, year and identifier present"}</span>
           <span className="text-muted">{r.cited_in ? `Cited in ${r.cited_in} report(s)` : "Not cited yet"}</span>
-          {dup && <span className="text-warn">Possible duplicate of “{dup.title}”</span>}
+          {dup && <span className="text-warn">Possible duplicate of “{dup.title}” ({r.duplicate_reason?.toLowerCase()})</span>}
+          {r.integrity?.status === "running" && <span className="text-muted">Checking Crossref…</span>}
+          {r.integrity?.error && <span className="text-warn">{r.integrity.error}</span>}
+          {r.integrity?.updates?.map((u, i) => (
+            <span key={i} className={u.kind === "retraction" || u.kind === "concern" ? "font-medium text-danger" : "text-warn"}>
+              {u.label}{u.date ? ` (${u.date})` : ""}{u.source === "retraction-watch" ? ", via Retraction Watch" : ""}
+              {u.notice_doi && <> · <a className="underline" href={`https://doi.org/${u.notice_doi}`} target="_blank" rel="noreferrer">notice</a></>}</span>))}
+          {r.integrity?.updates && !r.integrity.updates.length && <span className="text-success">No retraction or correction on record</span>}
           <Link href={`/app/projects/${pid}/sources/${r.document_id}`} className="text-primary underline">Open source</Link>
         </p>
       </div>

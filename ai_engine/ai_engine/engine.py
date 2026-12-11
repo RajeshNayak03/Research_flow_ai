@@ -4,6 +4,7 @@ from typing import Callable, Iterator
 
 from . import config
 from .agents import evidence as checks
+from .agents import review as lit
 from .agents.research import MAX_EVIDENCE, Cancelled, build_graph, propose_plan, report
 from .ingestion import IngestError, chunk_pages, parse
 from .rag.answer import generate, relevant
@@ -168,5 +169,32 @@ def extract_paper(project_id: str, doc_id: str, title: str, allow_cloud: bool = 
     return {f: v and {"value": v["value"], "evidence": _public(by_id[v["evidence_id"]])} for f, v in row.items()}
 
 
-__all__ = ["check_fact", "extract_paper", "Cancelled", "IngestError", "configure", "ingest_document", "ingest_pages", "delete_document", "search", "answer",
+THEME_QUERY = "main findings results conclusions we show"
+SCREEN_QUERY = "abstract objective aim study design participants population setting method"
+
+
+def review_themes(project_id: str, doc_ids: list[str], allow_cloud: bool = False, per_doc: int = 3) -> dict:
+    """Themes across the given documents and the gaps between them (workflow §9). Representative passages come
+    from each document's own top hits, so one long document can't crowd out the rest."""
+    store, reranker = _engine()
+    passages = [p for d in doc_ids for p in hybrid_search(store, reranker, project_id, [THEME_QUERY], per_doc, [d])]
+    evidence = label(passages)
+    found = lit.themes(evidence, store.embedder.embed([e["text"] for e in evidence]), allow_cloud) if evidence else []
+    used = {i for t in found for i in t["evidence_ids"]}
+    return {"themes": found, "gaps": lit.gaps(found, len(doc_ids), allow_cloud),
+            "evidence": [_public(e) for e in evidence if e["evidence_id"] in used], "sources": len(doc_ids)}
+
+
+def screen_document(project_id: str, doc_id: str, title: str, inclusion: list[str], exclusion: list[str],
+                    allow_cloud: bool = False) -> dict:
+    """Include / exclude / unsure for one document against the review's criteria, with the passage it rests on."""
+    store, reranker = _engine()
+    evidence = label(hybrid_search(store, reranker, project_id, [SCREEN_QUERY, " ".join(inclusion + exclusion)], 4, [doc_id]))
+    out = lit.screen(title, evidence, inclusion, exclusion, allow_cloud)
+    by_id = {e["evidence_id"]: e for e in evidence}
+    return {**{k: v for k, v in out.items() if k != "evidence_id"},
+            "evidence": _public(by_id[out["evidence_id"]]) if out["evidence_id"] else None}
+
+
+__all__ = ["check_fact", "review_themes", "screen_document", "extract_paper", "Cancelled", "IngestError", "configure", "ingest_document", "ingest_pages", "delete_document", "search", "answer",
            "answer_stream", "plan_research", "run_research"]

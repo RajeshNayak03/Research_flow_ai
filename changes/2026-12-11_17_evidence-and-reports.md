@@ -29,6 +29,6 @@
 - The comparison table reads the top passages per field (about 10 per document), so long papers can leave real values "Unknown"; abstract-only sources often do.
 - Reports cannot be edited (D-48). No executive summary or conclusion section, since those would need new model text that is not claim-checked.
 - MLA, Harvard and Chicago remain only in the (sample) citation manager; exports offer APA and IEEE as agreed. PPTX, CSV and Excel report exports are not built.
-- The citation manager screen still shows sample data.
+- The citation manager screen still shows sample data (replaced in CR-0019).
 
 Screenshots (scripted model, real API): `screenshots/21-contradictions.png`, `22-fact-check.png`, `23-comparison-table.png`, `24-report-export.png`.

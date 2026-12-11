@@ -87,7 +87,7 @@ def test_fact_check_runs_without_a_plan_and_labels_the_claim(client, fake):
     res = done["result"]
     assert done["status"] == "completed" and res["verdict"] == "supported"
     assert res["evidence"] and res["evidence"][0]["relation"] == "supports" and res["evidence"][0]["citation"] == 1
-    assert res["citations"][0]["filename"] == "paper.pdf"
+    assert res["citations"][0]["filename"] == "paper.pdf" and res["model"]  # the report names the model that judged
     assert not any(c["purpose"] == "plan" for c in fake.model.calls)
     assert all(c["private"] for c in fake.model.calls if c["purpose"] == "verify")  # uploads stay local
     text = client.get(f"/api/v1/research/{run['id']}/export").text
@@ -126,6 +126,51 @@ def test_reference_styles_use_real_metadata_only():
                                                   "need,” NeurIPS, 2017, p. 3. doi: 10.5555/attn.")
     bib = export.bibtex([c], {"d": paper})
     assert bib.startswith("@article{vaswani2017attention,") and "doi = {10.5555/attn}" in bib
+    web = SimpleNamespace(filename="RAG and hallucination in large ...", kind="web", source={
+        "url": "https://x.org/paper_files/a_b.pdf", "authors": [], "year": None})
+    assert export.reference(c | {"page": None, "n": None}, web, "apa").startswith("RAG and hallucination in large ... (n.d.).")
+    assert "url = {https://x.org/paper_files/a_b.pdf}" in export.bibtex([c], {"d": web})
     odd = SimpleNamespace(filename="R&D 50% {costs}", kind="pdf", source=None)
     assert "title = {R\\&D 50\\% costs}" in export.bibtex([c], {"d": odd})
     assert "TY  - GEN" in export.ris([c], {"d": odd})
+
+
+def test_reference_library_lists_sources_with_gaps_citations_and_duplicates(client, fake, monkeypatch):
+    fake_search(monkeypatch, PAPERS[:1])
+    signup(client)
+    pid = project(client)
+    upload(client, pid)
+    run = client.post("/api/v1/research", json={"project_id": pid, "question": ASK, "mode": "academic"}).json()
+    wait_status(client, run["id"], "awaiting_approval")
+    client.post(f"/api/v1/research/{run['id']}/approve", json={"subquestions": []})
+    assert wait_status(client, run["id"], "completed", "failed")["status"] == "completed"
+    # The same paper uploaded as a file named after it: flagged as a possible duplicate.
+    upload(client, pid, make_pdf(["Self attention notes"]), "Self attention in transformers explained.pdf")
+    ready(client, pid, 3)
+    items = client.get(f"/api/v1/projects/{pid}/references").json()["items"]
+    by_title = {i["title"]: i for i in items}
+    paper = next(i for i in items if i["kind"] == "paper")
+    assert paper["reference"].startswith("Vaswani, A. (2017). Self attention in transformers explained. NeurIPS.")
+    assert paper["missing"] == [] and sum(i["cited_in"] for i in items) >= 1
+    upload_row = by_title["paper.pdf"]
+    assert upload_row["missing"] == ["authors", "year", "DOI or link"] and "(n.d.)" in upload_row["reference"]
+    assert [i["duplicate_of"] for i in items].count(paper["document_id"]) == 1
+    ieee = client.get(f"/api/v1/projects/{pid}/references", params={"style": "ieee"}).json()["items"]
+    assert any(i["reference"].startswith("A. Vaswani, “Self attention") for i in ieee)
+    bib = client.get(f"/api/v1/projects/{pid}/references/export").text
+    assert bib.count("@") == 3 and "doi = {10.1/attn}" in bib
+    assert "TY  - " in client.get(f"/api/v1/projects/{pid}/references/export", params={"format": "ris"}).text
+    signup(client, "b@x.com")
+    assert client.get(f"/api/v1/projects/{pid}/references").status_code == 404
+
+
+def test_report_lists_a_source_once_and_points_later_passages_back():
+    from datetime import datetime
+    run = SimpleNamespace(question="Q?", created_at=datetime(2026, 12, 11), plan=[], options={"mode": "deep"},
+                          result={"model": "m", "answer": "A [1]. B [2].", "citations": [
+                              {"n": 1, "document_id": "d", "filename": "f.pdf", "page": 1},
+                              {"n": 2, "document_id": "d", "filename": "f.pdf", "page": 6}]})
+    doc = SimpleNamespace(filename="f.pdf", kind="pdf", source=None)
+    md = export.markdown(export.blocks(run, {"d": doc}, "apa"))
+    assert md.count("f.pdf. (n.d.). [Uploaded document]. (p. 1)") == 1 and "2. See [1], p. 6." in md
+    assert "[2] See [1], p. 6." in export.markdown(export.blocks(run, {"d": doc}, "ieee"))

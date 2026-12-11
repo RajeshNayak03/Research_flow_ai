@@ -4,6 +4,10 @@ Newest first. Every change to the project folder or repository is listed here.
 
 ## 2026-12-11
 
+### CR-0019 — Real citation manager; laptop test of evidence and reports
+
+The citation manager now lists every processed source with APA or IEEE references from real metadata, gaps, citation counts and duplicate warnings, and exports BibTeX/RIS (`/projects/{pid}/references`). Record: `2026-12-11_19_reference-library-and-laptop-test.md`.
+
 ### CR-0018 — Evaluation benchmark with measured results
 
 66-question benchmark (up from 14) comparing BM25, dense, hybrid and hybrid+rerank on Recall@5, MRR, latency and faithfulness, run on the owner's laptop. Hybrid+rerank: Recall@5 0.977, MRR 0.955. Results are in `ai_engine/README.md`. Record: `2026-12-11_18_evaluation-benchmark.md`. Decision D-50.

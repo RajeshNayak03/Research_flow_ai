@@ -260,7 +260,7 @@ async def document_events(did: str, user: User = Depends(current_user), db: DB =
                 yield ": heartbeat\n\n"
             await asyncio.sleep(0.5)
 
-    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache, no-transform"})
 
 
 # ---------- chat ----------
@@ -304,7 +304,7 @@ async def chat(body: ChatIn, user: User = Depends(current_user), db: DB = Depend
         except Exception:
             yield ev("job.failed", {"error": "Something went wrong while answering. Check that Ollama is running, then try again."})
 
-    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache, no-transform"})
 
 
 async def _grounded(pid, body, allow_cloud, ev):
@@ -569,7 +569,7 @@ async def research_events(rid: str, req: Request, after: int = 0, user: User = D
                 yield ": heartbeat\n\n"
             await asyncio.sleep(0.5)
 
-    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache, no-transform"})
 
 
 # ---------- usage ----------

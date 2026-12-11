@@ -44,6 +44,9 @@
 - That live run showed every claim as "verifier unavailable" and spent two extra search rounds on it. A probe found the cause: litellm's `ollama/` route fails on every JSON request. Calling Qwen through `ollama_chat/` returned valid "supported" verdicts 3 times out of 3.
 - Laptop after the fix (owner approved editing `backend/.env`; `.bak-before-ollama-chat` backups kept): same live test finished in 65.7 s instead of 144.2 s, claim verdict `supported`, answer status `completed`, no re-search rounds; Cancel answered in 0.03 s; backend 15 passed.
 
+- Taking screenshots in the browser showed the live steps list stuck at "Starting" while the server had 9 events: the Next.js proxy gzip-buffered the event stream. SSE responses now send `Cache-Control: no-cache, no-transform`, which the proxy's compression skips.
+- Screenshot of the plan review: `screenshots/20-plan-review.jpg`.
+
 ## Limitations
 
 - Re-search rounds still use the whole weak claim, including its `[E1]` marker, as the query, and a verifier failure ("unverified") also triggers a re-search. Both are in `agents/research.py`, which the source-discovery thread is now editing; left to that branch to avoid conflicts.

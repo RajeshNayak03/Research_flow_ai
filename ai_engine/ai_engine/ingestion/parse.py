@@ -4,10 +4,13 @@ PDFs (workflow §5, "Scanned or complex layout? -> OCR or layout-aware extractio
 - a page with no text layer but an image is read with Tesseract OCR, and its mean word confidence is kept so
   citations from it can be flagged as uncertain;
 - two-column pages are read column by column instead of across;
-- tables found by PyMuPDF are written as Markdown rows in place of their loose cell text.
+- tables found by PyMuPDF are written as Markdown rows in place of their loose cell text;
+- figures, tables and numbered equations are kept as page regions (box in PDF points, label, caption), so the
+  viewer can show the original image of the region a citation points at (workflow §5, §11 Multimodal).
 """
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from pathlib import Path
 
 MAX_BYTES = 50 * 1024 * 1024  # matches the upload limit in the requirements
@@ -29,6 +32,7 @@ class Page:
     number: int  # 1-based, as printed in the citation
     text: str
     ocr_confidence: float | None = None  # mean Tesseract word confidence 0-100; None = text layer, not OCR
+    regions: list[dict] = field(default_factory=list)  # {kind: figure|table|equation, label, caption, bbox}
 
 
 def parse(path: str | Path) -> list[Page]:
@@ -70,7 +74,7 @@ def _parse_pdf(path: Path) -> list[Page]:
                 text, conf = _ocr(page)
                 out.append(Page(i + 1, text, round(conf, 1)))
             else:
-                out.append(Page(i + 1, text))
+                out.append(Page(i + 1, text, regions=_regions(page)))
         return out
 
 
@@ -89,6 +93,65 @@ def _layout_text(page) -> str:
         blocks = [b for b in blocks if not inside(b)]
         blocks.insert(min(first, len(blocks)), (x0, y0, x1, y1, f"[Table {n}]\n{md}"))
     return "\n\n".join(b[4] for b in _reading_order(blocks, page.rect.width))
+
+
+_CAPTION = re.compile(r"^\s*(fig(?:ure)?\.?|table)\s*(\d+)", re.I)
+_EQ_NUM = re.compile(r"\((\d{1,3}[a-z]?)\)\s*$")
+_MATH = set("=+−-×·∑∏∫√≤≥≈≠∈∀∂∇^_/()[]{}|αβγδεθλμσφψωΣΠΩ")
+MIN_FIGURE_SHARE = 0.02  # a figure must cover at least this share of the page, to skip logos and rules
+
+
+def _regions(page) -> list[dict]:
+    """Figures (images and vector drawings), tables and numbered equations, each with its caption when one is next
+    to it. Best effort: a region that isn't found still has its text in the page, so nothing is lost."""
+    import pymupdf as fitz
+
+    area = page.rect.width * page.rect.height
+    blocks = _blocks(page)
+    captions = [(b, m) for b in blocks if (m := _CAPTION.match(b[4]))]
+    try:
+        tables = [fitz.Rect(t.bbox) for t in page.find_tables().tables]
+    except Exception:
+        tables = []
+    boxes = [fitz.Rect(b["bbox"]) for b in page.get_text("dict")["blocks"] if b["type"] == 1]
+    try:
+        boxes += [r for r in page.cluster_drawings() if not any(r.intersects(t) for t in tables)]
+    except Exception:  # older PyMuPDF: images only
+        pass
+    figures = []
+    for r in sorted(boxes, key=lambda r: -r.get_area()):
+        if r.get_area() >= MIN_FIGURE_SHARE * area and not any(r.intersects(f) for f in figures):
+            figures.append(r)
+
+    def caption(r, word: str) -> tuple[str, str]:
+        """Nearest "Figure n"/"Table n" block that overlaps the region horizontally, within 80 pt above or below."""
+        best = None
+        for b, m in captions:
+            if m.group(1).lower().startswith("fig") != (word == "Figure") or b[2] < r.x0 or b[0] > r.x1:
+                continue
+            gap = b[1] - r.y1 if b[1] >= r.y1 - 2 else r.y0 - b[3]
+            if -2 <= gap <= 80 and (best is None or gap < best[0]):
+                best = (gap, b, m)
+        if not best:
+            return "", ""
+        _, b, m = best
+        return f"{word} {m.group(2)}", " ".join(b[4].split())[:500]
+
+    out = []
+    for kind, word, rects in (("figure", "Figure", figures), ("table", "Table", tables)):
+        for r in rects:
+            label, cap = caption(r, word)
+            out.append({"kind": kind, "label": label, "caption": cap, "bbox": [round(v, 1) for v in r]})
+    for b in page.get_text("dict")["blocks"]:
+        for ln in b.get("lines", []):
+            text = "".join(s["text"] for s in ln["spans"]).strip()
+            m = _EQ_NUM.search(text)
+            body = text[:m.start()] if m else ""
+            if m and "=" in body and sum(c in _MATH for c in body) >= 3:
+                x0, y0, x1, y1 = ln["bbox"]
+                out.append({"kind": "equation", "label": f"Equation ({m.group(1)})", "caption": " ".join(body.split()),
+                            "bbox": [round(v, 1) for v in (x0, y0 - 4, x1, y1 + 4)]})
+    return out
 
 
 def _blocks(page) -> list[tuple]:

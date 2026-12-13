@@ -33,7 +33,9 @@ Project: `{id, name, description, created_at, allow_cloud_for_documents (default
 | POST | /projects/{pid}/documents/upload | multipart `file`; PDF/DOCX/TXT checked by magic bytes; ≤ 25 MB; 202 document + `duplicate` flag (same SHA-256 in the project returns the existing one) |
 | GET | /projects/{pid}/documents | `{items: [document]}` |
 | GET/DELETE | /documents/{did} | DELETE removes original file, chunks and vectors |
-| GET | /documents/{did}/pages/{n} | `{document_id, page, pages, ocr_confidence, chunks: [{chunk_id, text}]}` (`ocr_confidence` 0-100 when the page was a scanned image read with OCR, else null): the page's full text (one entry) for the evidence viewer |
+| GET | /documents/{did}/pages/{n} | `{document_id, page, pages, ocr_confidence, chunks: [{chunk_id, text}]}` (`ocr_confidence` 0-100 when the page was a scanned image read with OCR, else null): the page's full text (one entry) for the evidence viewer. Also `regions` (figures, tables and numbered equations on the page) and `has_image` (an uploaded PDF the page can be rendered from) |
+| GET | /documents/{did}/regions | `{items: [{page, index, kind: figure\|table\|equation, label, caption, bbox}]}`: every region in the PDF, page order. `bbox` is `[x0, y0, x1, y1]` in PDF points; `label` is like `Figure 2`, `Table 1` or `Equation (3)`, empty when no caption was found next to it |
+| GET | /documents/{did}/pages/{n}/image?region= | PNG of the original page (144 dpi), or of region `index` on that page, to check the extracted text against the PDF. 404 for documents without an uploaded PDF |
 | GET | /documents/{did}/events | SSE `document.status` with the document each time status changes; ends at `ready`/`failed` |
 
 Document: `{id, project_id, filename, kind, size, status: queued|parsing|embedding|ready|failed, error, pages, chunks, ocr, created_at}`. `ocr` is null unless some pages were scanned images: `{pages, mean_confidence, low_confidence_pages}` (confidence under 80 is flagged). Every citation also carries `ocr_confidence` (null for text-layer pages), and a research report lists low-confidence OCR citations under limitations.

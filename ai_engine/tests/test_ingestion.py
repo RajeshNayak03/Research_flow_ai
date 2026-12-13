@@ -125,3 +125,29 @@ def test_docx_page_breaks_give_page_numbers(tmp_path):
     pages = parse(tmp_path / "p.docx")
     assert [p.number for p in pages] == [1, 2]
     assert "Second page" in pages[1].text and "cell a | cell b" in pages[1].text and "Second" not in pages[0].text
+
+
+def test_pdf_figures_tables_and_equations_become_regions_with_captions(tmp_path):
+    import pymupdf as fitz
+
+    doc = fitz.open()
+    page = doc.new_page()
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 40, 40), False)
+    pix.clear_with(200)
+    page.insert_image(fitz.Rect(72, 72, 372, 272), pixmap=pix)
+    page.insert_text((72, 290), "Figure 2: Accuracy of each model.")
+    page.insert_text((72, 340), "Table 1: Recall by method.")
+    for r, row in enumerate([["Model", "Recall"], ["BM25", "0.81"]]):
+        for c, cell in enumerate(row):
+            page.draw_rect((72 + c * 120, 350 + r * 24, 72 + (c + 1) * 120, 350 + (r + 1) * 24), color=(0, 0, 0))
+            page.insert_text((77 + c * 120, 366 + r * 24), cell)
+    page.insert_text((72, 470), "score = softmax(QK^T / sqrt(d)) V      (3)")
+    page.insert_text((72, 500), "The year (2020) is not an equation.")
+    doc.save(tmp_path / "fig.pdf")
+    regions = parse(tmp_path / "fig.pdf")[0].regions
+    by = {r["kind"]: r for r in regions}
+    assert set(by) == {"figure", "table", "equation"} and len(regions) == 3
+    assert by["figure"]["label"] == "Figure 2" and "Accuracy" in by["figure"]["caption"]
+    assert by["figure"]["bbox"] == [122.0, 72.0, 322.0, 272.0]  # the square image keeps its aspect ratio
+    assert by["table"]["label"] == "Table 1"
+    assert by["equation"]["label"] == "Equation (3)" and "softmax" in by["equation"]["caption"]

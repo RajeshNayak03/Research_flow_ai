@@ -77,6 +77,8 @@ class Document(Base):
     # Scanned pages read with OCR: {"pages": [n, ...], "mean_confidence": 0-100, "low_confidence_pages": [n, ...]}.
     # None when every page had a text layer.
     ocr: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # PDF figures, tables and numbered equations: {page: [{kind, label, caption, bbox}]} (bbox in PDF points)
+    regions: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 

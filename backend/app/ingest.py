@@ -41,6 +41,7 @@ def process(doc_id: str, path: str) -> None:
             db.add_all(Chunk(document_id=doc.id, page=p.number, idx=0, text=p.text, ocr_confidence=p.ocr_confidence)
                        for p in pages)
             doc.ocr = ocr_summary(pages)
+            doc.regions = {str(p.number): p.regions for p in pages if p.regions} or None
             doc.status = "embedding"; db.commit()
             r = ai_engine.ingest_document(doc.project_id, doc.id, path, title=doc.filename)
             doc.pages, doc.chunks, doc.status = max(p.number for p in pages), r["chunks"], "ready"

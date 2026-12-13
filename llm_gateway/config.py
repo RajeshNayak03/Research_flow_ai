@@ -21,3 +21,6 @@ LOCAL_TIMEOUT = float(os.getenv("LOCAL_TIMEOUT", "180"))  # Qwen 8B on a 6 GB la
 CLOUD_RETRIES = int(os.getenv("CLOUD_RETRIES", "1"))  # 2 tries x 20s: an overloaded Gemini falls back to Qwen in ~40s
 # Cap on a JSON reply's length: a local model can loop on JSON output forever (one ran past 12k tokens on 2026-12-11)
 JSON_MAX_TOKENS = int(os.getenv("JSON_MAX_TOKENS", "2048"))
+# PII redaction (workflow 3B): when a project lets cloud AI read its documents, emails, phone numbers, card and ID
+# numbers in the prompt are masked before it leaves for Gemini. The local model always sees the original text.
+PII_REDACT = os.getenv("PII_REDACT", "true").lower() != "false"

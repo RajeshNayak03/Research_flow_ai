@@ -24,8 +24,9 @@ from ai_engine.discovery import ACADEMIC
 from ai_engine.ingestion.parse import LOW_OCR_CONFIDENCE
 import llm_gateway.config as gw
 
-from . import analysis, db as dbm, discover, export, ingest, llm, rag
-from .auth import check_password, current_user, end_session, hash_password, start_session
+from . import account, analysis, db as dbm, discover, export, ingest, llm, rag
+from .account import audit, check_quota
+from .auth import COOKIE as auth_cookie, _h as auth_hash, check_password, current_user, end_session, hash_password, start_session
 from .db import (Chunk, Dataset, Document, GraphEntity, GraphRelation, Message, Project, ResearchRun, Usage, User,
                  get_db)
 
@@ -80,6 +81,7 @@ class Register(BaseModel):
 class Login(BaseModel):
     email: EmailStr
     password: str
+    code: str | None = Field(default=None, max_length=8)  # TOTP code, once two-factor sign-in is on
 
 
 class ProjectIn(BaseModel):
@@ -101,7 +103,8 @@ class ChatIn(BaseModel):
 
 
 def user_out(u: User):
-    return {"id": u.id, "email": u.email, "name": u.name, "created_at": u.created_at}
+    return {"id": u.id, "email": u.email, "name": u.name, "created_at": u.created_at,
+            "email_verified": bool(u.email_verified), "mfa_enabled": bool(u.totp_enabled)}
 
 
 def project_out(p: Project, db: DB):
@@ -131,13 +134,15 @@ def own_doc(db: DB, user: User, did: str) -> Document:
 
 # ---------- auth ----------
 @api.post("/auth/register", status_code=201)
-def register(body: Register, resp: Response, db: DB = Depends(get_db)):
+def register(body: Register, req: Request, resp: Response, tasks: BackgroundTasks, db: DB = Depends(get_db)):
     email = body.email.lower()
     if db.query(User).filter_by(email=email).first():
         raise HTTPException(409, "An account with this email already exists. Log in instead.")
     u = User(email=email, name=body.name, password_hash=hash_password(body.password))
     db.add(u); db.commit()
     start_session(db, u, resp)
+    audit(db, u.id, "account.created", req)
+    account.send_verification(db, u, tasks)
     return user_out(u)
 
 
@@ -156,14 +161,26 @@ def login(body: Login, req: Request, resp: Response, db: DB = Depends(get_db)):
     u = db.query(User).filter_by(email=body.email.lower()).first()
     if not u or not check_password(u, body.password):
         fails.append(clock.monotonic())
+        if u:
+            audit(db, u.id, "login.failed", req)
         raise HTTPException(401, "Wrong email or password")
+    if u.totp_enabled:
+        if not body.code:  # 428: the password was right, the app should now ask for the code
+            raise HTTPException(428, "Enter the 6-digit code from your authenticator app.")
+        if not account.check_totp(u.totp_secret, body.code):
+            fails.append(clock.monotonic())
+            audit(db, u.id, "login.failed", req, reason="code")
+            raise HTTPException(401, "Wrong code")
     _failed_logins.pop(key, None)
     start_session(db, u, resp)
+    audit(db, u.id, "login", req)
     return user_out(u)
 
 
 @api.post("/auth/logout", status_code=204)
 def logout(req: Request, resp: Response, db: DB = Depends(get_db)):
+    if (token := req.cookies.get(auth_cookie)) and (sess := db.get(dbm.Session, auth_hash(token))):
+        audit(db, sess.user_id, "logout", req)
     end_session(db, req, resp)
 
 
@@ -173,7 +190,7 @@ def me(user: User = Depends(current_user)):
 
 
 @api.get("/me/export")
-def export_account(user: User = Depends(current_user), db: DB = Depends(get_db)):
+def export_account(req: Request, user: User = Depends(current_user), db: DB = Depends(get_db)):
     """Everything stored about the account as JSON: projects, source metadata, chat, research runs, datasets.
     Uploaded files themselves are not included (download them from the source viewer)."""
     out = []
@@ -187,7 +204,11 @@ def export_account(user: User = Depends(current_user), db: DB = Depends(get_db))
                     "research_runs": [run_out(r) for r in db.query(ResearchRun).filter_by(project_id=p.id)],
                     "datasets": [{k: getattr(d, k) for k in ("id", "filename", "kind", "size", "profile", "created_at")}
                                  for d in db.query(Dataset).filter_by(project_id=p.id)]})
-    body = json.dumps({"user": user_out(user), "exported_at": dbm.now().isoformat(), "projects": out}, default=str, indent=1)
+    audit(db, user.id, "account.exported", req)
+    events = [{"action": e.action, "detail": e.detail, "ip": e.ip, "at": e.created_at}
+              for e in db.query(dbm.AuditEvent).filter_by(user_id=user.id).order_by(dbm.AuditEvent.id)]
+    body = json.dumps({"user": user_out(user), "exported_at": dbm.now().isoformat(), "projects": out, "audit": events},
+                      default=str, indent=1)
     return Response(body, media_type="application/json",
                     headers={"Content-Disposition": 'attachment; filename="researchflow-account.json"'})
 
@@ -228,17 +249,22 @@ def get_project(pid: str, user: User = Depends(current_user), db: DB = Depends(g
 
 
 @api.patch("/projects/{pid}")
-def patch_project(pid: str, body: ProjectPatch, user: User = Depends(current_user), db: DB = Depends(get_db)):
+def patch_project(pid: str, body: ProjectPatch, req: Request, user: User = Depends(current_user), db: DB = Depends(get_db)):
     p = own_project(db, user, pid)
-    for k, v in body.model_dump(exclude_none=True).items():
+    changes = body.model_dump(exclude_none=True)
+    if "allow_cloud_for_documents" in changes and changes["allow_cloud_for_documents"] != p.allow_cloud_for_documents:
+        audit(db, user.id, "privacy.cloud_" + ("allowed" if changes["allow_cloud_for_documents"] else "blocked"), req, project=p.name)
+    for k, v in changes.items():
         setattr(p, k, v)
     db.commit()
     return project_out(p, db)
 
 
 @api.delete("/projects/{pid}", status_code=204)
-def delete_project(pid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
-    _delete_project(db, own_project(db, user, pid))
+def delete_project(pid: str, req: Request, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    p = own_project(db, user, pid)
+    audit(db, user.id, "project.deleted", req, project=p.name)
+    _delete_project(db, p)
 
 
 def _delete_project(db: DB, p: Project):
@@ -268,6 +294,7 @@ async def upload(pid: str, file: UploadFile, tasks: BackgroundTasks, user: User 
     data = await file.read(config.MAX_UPLOAD_BYTES + 1)
     if len(data) > config.MAX_UPLOAD_BYTES:
         raise HTTPException(413, "File is larger than 25 MB")
+    check_quota(db, user, "upload", len(data))
     kind = ingest.detect_kind(file.filename or "", data[:8])
     if not kind:
         raise HTTPException(415, "Only PDF, DOCX, PPTX, TXT/MD and source code files are supported")
@@ -291,6 +318,7 @@ class UrlIn(BaseModel):
 def add_url(pid: str, body: UrlIn, tasks: BackgroundTasks, user: User = Depends(current_user), db: DB = Depends(get_db)):
     """Fetch a web page or PDF by URL (public hosts only, re-checked on every redirect) and index it like an upload."""
     p = own_project(db, user, pid)
+    check_quota(db, user, "upload")
     try:
         data, ctype = discovery.fetch(body.url.strip(), config.MAX_UPLOAD_BYTES)
     except ValueError as e:
@@ -336,8 +364,9 @@ def get_document(did: str, user: User = Depends(current_user), db: DB = Depends(
 
 
 @api.delete("/documents/{did}", status_code=204)
-def delete_document(did: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+def delete_document(did: str, req: Request, user: User = Depends(current_user), db: DB = Depends(get_db)):
     d = own_doc(db, user, did)
+    audit(db, user.id, "document.deleted", req, document=d.filename)
     _remove_doc_files(d)
     db.delete(d); db.commit()
 
@@ -391,6 +420,7 @@ def list_messages(pid: str, user: User = Depends(current_user), db: DB = Depends
 @api.post("/chat")
 async def chat(body: ChatIn, user: User = Depends(current_user), db: DB = Depends(get_db)):
     p = own_project(db, user, body.project_id)
+    check_quota(db, user, "chat")
     if body.document_ids:
         for did in body.document_ids:
             own_doc(db, user, did)
@@ -785,6 +815,7 @@ def _fact_result(pid: str, item: dict) -> dict:
 @api.post("/research", status_code=201)
 def start_research(body: ResearchIn, user: User = Depends(current_user), db: DB = Depends(get_db)):
     p = own_project(db, user, body.project_id)
+    check_quota(db, user, "run")
     for did in body.document_ids or []:
         own_doc(db, user, did)
     providers = body.providers if body.providers is not None else (ACADEMIC if body.mode == "academic" else [])
@@ -1323,6 +1354,7 @@ async def upload_dataset(pid: str, file: UploadFile, user: User = Depends(curren
     data = await file.read(config.MAX_UPLOAD_BYTES + 1)
     if len(data) > config.MAX_UPLOAD_BYTES:
         raise HTTPException(413, "File is larger than 25 MB")
+    check_quota(db, user, "upload", len(data))
     kind = analysis.detect_kind(file.filename or "")
     if not kind or (kind == "xlsx" and not data.startswith(b"PK\x03\x04")) or (kind != "xlsx" and b"\x00" in data[:4096]):
         raise HTTPException(415, "Upload a CSV, TSV, XLSX or JSON file")
@@ -1352,8 +1384,9 @@ def get_dataset(did: str, user: User = Depends(current_user), db: DB = Depends(g
 
 
 @api.delete("/datasets/{did}", status_code=204)
-def delete_dataset(did: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+def delete_dataset(did: str, req: Request, user: User = Depends(current_user), db: DB = Depends(get_db)):
     d = own_dataset(db, user, did)
+    audit(db, user.id, "dataset.deleted", req, dataset=d.filename)
     _dataset_path(d).unlink(missing_ok=True)
     db.delete(d); db.commit()
 
@@ -1432,3 +1465,4 @@ def live():
 
 
 app.include_router(api)
+app.include_router(account.router)

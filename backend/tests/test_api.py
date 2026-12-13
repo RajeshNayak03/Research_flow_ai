@@ -534,3 +534,33 @@ def test_scanned_pdf_is_ocrd_and_low_confidence_is_flagged(client, monkeypatch):
     assert client.get(f"/api/v1/documents/{did}/pages/1").json()["ocr_confidence"] == 62.0
     r = client.post("/api/v1/chat", json={"project_id": pid, "message": ASK, "mode": "document"})
     assert dict(events(r.text))["job.completed"]["citations"][0]["ocr_confidence"] == 62.0
+
+
+def test_sql_over_datasets_is_read_only_and_bounded(client, fake):
+    from app import analysis
+
+    signup(client)
+    pid = project(client)
+    assert client.post(f"/api/v1/projects/{pid}/sql", json={"query": "select 1"}).status_code == 409
+    client.post(f"/api/v1/projects/{pid}/datasets", files={"file": ("Sales 2024.csv", b"region,amount\nN,10\nS,20\nN,5\n")})
+    client.post(f"/api/v1/projects/{pid}/datasets", files={"file": ("regions.csv", b"region,name\nN,North\nS,South\n")})
+    sql = lambda q: client.post(f"/api/v1/projects/{pid}/sql", json={"query": q}).json()  # noqa: E731
+    r = sql('SELECT r.name, SUM(s.amount) AS total FROM sales_2024 s JOIN regions r USING (region) GROUP BY r.name ORDER BY 1')
+    assert r["error"] is None and r["columns"] == ["name", "total"] and r["rows"] == [["North", 15], ["South", 20]]
+    assert r["tables"] == {"sales_2024": "Sales 2024.csv", "regions": "regions.csv"}
+    for bad in ("DELETE FROM regions", "SELECT 1; DROP TABLE regions", "ATTACH DATABASE '/tmp/x.db' AS x",
+                "WITH x AS (SELECT 1) SELECT * FROM pragma_table_info('regions')", "SELECT load_extension('x')"):
+        assert sql(bad)["error"], bad
+    assert sql("SELECT ';' AS semi")["rows"] == [[";"]]  # a semicolon inside a string is not a second statement
+    slow = sql("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c) SELECT count(*) FROM c")
+    assert "too long" in slow["error"]
+    many = sql(f"WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c LIMIT {analysis.SQL_MAX_ROWS + 5}) SELECT n FROM c")
+    assert many["truncated"] and len(many["rows"]) == analysis.SQL_MAX_ROWS
+
+    fake.model.answer_text = "```sql\nSELECT COUNT(*) AS n FROM regions\n```"
+    r = client.post(f"/api/v1/projects/{pid}/sql", json={"question": "How many regions are there?"}).json()
+    assert r["query"] == "SELECT COUNT(*) AS n FROM regions" and r["rows"] == [[2]] and r["model"]
+    prompt = fake.model.calls[-1]
+    assert prompt["route"] == ["local"]  # dataset schemas stay local in a private project
+    signup(client, "b@x.com")
+    assert client.post(f"/api/v1/projects/{pid}/sql", json={"query": "select 1"}).status_code == 404

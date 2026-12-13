@@ -5,7 +5,7 @@ import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YA
 import { Loader2, Trash2, Upload } from "lucide-react";
 import { Button, Card, PageHeader, StateView, Tabs, Toast, cx, inputCls } from "@/components/ui";
 import {
-  analyseDataset, datasetTest, datasetTrend, deleteDataset, getDataset, getDatasets, getProjects, summariseDataset, uploadDataset,
+  analyseDataset, datasetTest, datasetTrend, deleteDataset, getDataset, getDatasets, getProjects, runSql, summariseDataset, uploadDataset,
   type Dataset, type DatasetSummary, type TestResult, type Trend,
 } from "@/lib/api";
 import { useToast } from "@/lib/use-toast";
@@ -68,14 +68,51 @@ export default function DataAnalysis() {
               {list.data.map((d) => <option key={d.id} value={d.id}>{d.filename} ({d.profile.rows} rows)</option>)}</select></label>
         )}
         {did && <Button variant="secondary" aria-label="Delete this dataset" onClick={() => remove.mutate(did)}><Trash2 className="size-4" /></Button>}
-        <p className="text-xs text-muted">Up to 25 MB. Files stay on this server. Only the optional summary uses a model, and it sees the computed numbers, not the rows.</p>
+        <p className="text-xs text-muted">Up to 25 MB. Files stay on this server. Models never see the rows: the optional summary sees the computed numbers, and a SQL question sees table and column names.</p>
       </Card>
 
       {list.isLoading || (did && ds.isLoading) ? <StateView state="loading" /> : !ds.data ? (
         <Card><p className="text-sm text-muted">No datasets in this project yet.</p></Card>
       ) : <DatasetView key={ds.data.id} d={ds.data} />}
+      {!!list.data?.length && <SqlPanel key={pid} pid={pid} />}
       <Toast message={toast} />
     </div>
+  );
+}
+
+/* SQL over every dataset of the project (workflow §11). The query always runs here, read-only; a model only writes it. */
+function SqlPanel({ pid }: { pid: string }) {
+  const [question, setQuestion] = useState("");
+  const [query, setQuery] = useState("");
+  const run = useMutation({ mutationFn: (b: { query?: string; question?: string }) => runSql(pid, b), onSuccess: (r) => setQuery(r.query) });
+  const r = run.data;
+  return (
+    <Card className="mt-6 flex flex-col gap-3">
+      <h2 className="font-semibold">SQL</h2>
+      <p className="text-sm text-muted">Each dataset of this project is a table named after its file{r && <>: {Object.entries(r.tables).map(([t, f]) => <code key={t} className="mx-1" title={f}>{t}</code>)}</>}. Queries are read-only, stop after a few seconds, and return up to 1,000 rows.</p>
+      <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (question.trim()) run.mutate({ question }); }}>
+        <label className="sr-only" htmlFor="sql-question">Ask in words</label>
+        <input id="sql-question" className={cx(inputCls, "min-w-64 flex-1")} placeholder="Ask in words, e.g. total amount per region" value={question} onChange={(e) => setQuestion(e.target.value)} />
+        <Button variant="secondary" disabled={run.isPending || !question.trim()}>Write the query</Button>
+      </form>
+      <label className="text-sm font-medium" htmlFor="sql-query">Query</label>
+      <textarea id="sql-query" className={cx(inputCls, "min-h-28 font-mono text-sm")} placeholder="SELECT ..." value={query} onChange={(e) => setQuery(e.target.value)} />
+      <div className="flex items-center gap-3">
+        <Button disabled={run.isPending || !query.trim()} onClick={() => run.mutate({ query })}>{run.isPending && <Loader2 className="size-4 animate-spin" />}Run</Button>
+        {r?.model && <span className="text-xs text-muted">Query written by {r.model} from table and column names. Check it before relying on the result.</span>}
+      </div>
+      {run.error && <p role="alert" className="text-sm text-danger">{run.error.message}</p>}
+      {r?.error && <p role="alert" className="text-sm text-danger">{r.error}</p>}
+      {r && !r.error && (
+        <div className="overflow-x-auto rounded-lg border border-line">
+          <table className="w-full text-left text-sm"><caption className="sr-only">Query result</caption>
+            <thead className="text-xs uppercase tracking-wider text-muted"><tr>{r.columns.map((c, i) => <th key={i} scope="col" className="px-3 py-2">{c}</th>)}</tr></thead>
+            <tbody className="divide-y divide-line">{r.rows.map((row, i) => <tr key={i}>{row.map((v, j) => <td key={j} className="px-3 py-1.5 tabular-nums">{v === null ? <span className="text-muted">null</span> : String(v)}</td>)}</tr>)}</tbody>
+          </table>
+          <p className="border-t border-line px-3 py-2 text-xs text-muted">{r.rows.length} row{r.rows.length === 1 ? "" : "s"}{r.truncated && " (first 1,000 shown)"}</p>
+        </div>
+      )}
+    </Card>
   );
 }
 

@@ -148,3 +148,10 @@ def test_run_resumes_from_its_checkpoint_after_a_crash(eng, pdf, fake_llm, monke
     assert sum(c["purpose"] == "answer" for c in fake_llm.calls) == answers  # nothing before the crash ran again
     assert not any(e["type"] == "search" for e in events)
     assert events[0]["step"] == "resume"
+
+
+def test_using_every_allowed_model_call_is_reported(eng, pdf, fake_llm):
+    eng.ingest_document("p", "d", str(pdf))
+    used = eng.run_research("p", "How does rubisco fix carbon?", subquestions=[])["budget"]["model_calls"]
+    r = eng.run_research("p", "How does rubisco fix carbon?", subquestions=[], budget={"max_model_calls": used})
+    assert r["budget"]["model_calls"] == used and "model calls" in r["budget_exhausted"] and r["status"] == "partial"

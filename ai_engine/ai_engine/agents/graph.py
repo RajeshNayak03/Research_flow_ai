@@ -30,9 +30,14 @@ def _mentions(name: str, text: str) -> bool:
     return key(name) in key(text)
 
 
-def extract(passages: list[dict], allow_cloud: bool = False, on_batch=None) -> tuple[list[dict], list[dict]]:
+def extract(passages: list[dict], allow_cloud: bool = False, on_batch=None,
+            stats: dict | None = None) -> tuple[list[dict], list[dict]]:
     """passages: [{id, text, ...}]. Returns (entities [{key, name, type}], relations [{source, target, label, passage}])
-    where source/target are entity keys and passage is the passage dict the relation came from."""
+    where source/target are entity keys and passage is the passage dict the relation came from.
+    stats, if given, gets {"batches", "failed_batches"}: a batch fails when the model call errors or its reply isn't
+    JSON, so the caller can tell "no relations found" from "the model never answered"."""
+    stats = stats if stats is not None else {}
+    stats.update(batches=0, failed_batches=0)
     ents: dict[str, dict] = {}
     rels: list[dict] = []
     for i in range(0, len(passages), BATCH):
@@ -44,6 +49,8 @@ def extract(passages: list[dict], allow_cloud: bool = False, on_batch=None) -> t
             data = json.loads(text)
         except Exception:
             data = {}  # one unreadable reply loses this batch only
+            stats["failed_batches"] += 1
+        stats["batches"] += 1
         if on_batch:
             on_batch(min(i + BATCH, len(passages)), len(passages))
         types = {}

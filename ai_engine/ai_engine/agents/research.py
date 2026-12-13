@@ -266,7 +266,8 @@ def comparison_table(question: str, evidence: list[dict], allow_cloud: bool = Fa
         if cited_ids(cell_text):
             cells.append({"item": c["item"], "dimension": c["dimension"], "text": cell_text, "evidence_ids": cited_ids(cell_text)})
     checked = verify_claims(cells, {e["evidence_id"]: e for e in evidence}, allow_cloud)
-    kept = [c for c in checked if c["verdict"] in ("supported", "partial", "unverified")]
+    # A table cell is shown as fact, so it must pass the check: "unverified" (the verifier failed) is dropped too.
+    kept = [c for c in checked if c["verdict"] in ("supported", "partial")]
     return {"items": items, "dimensions": dims, "cells": kept, "dropped": len(checked) - len(kept)} if kept else None
 
 

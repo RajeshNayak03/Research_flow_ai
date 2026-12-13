@@ -208,8 +208,10 @@ reranking are always local. Every model attempt is written to the Usage table th
   method, dataset, metric, organization, person, finding) and relations from the project's passages in the background, with the
   local model unless the project allows cloud. Replaces the previous graph; 409 while one is building. A relation is kept only
   if both entity names appear in the passage it cites. `GET /projects/{pid}/graph` → `{status: null | {status: running|done|failed,
-  done?, total?, error?, built_at?}, entities: [{id, name, type, mentions, degree}], relations: [{id, source, target, label,
+  done?, total?, error?, built_at?, batches?, failed_batches?}, entities: [{id, name, type, mentions, degree}], relations: [{id, source, target, label,
   document_id, filename, page, passage, char_start, char_end, verified: false}]}`. Deleting a document deletes its relations.
+  The build is `failed` when every extraction call failed (model unreachable or unreadable replies), never `done` with
+  an empty graph; in a finished build `failed_batches` of `batches` model calls failed and their passages were skipped.
   Chat and research runs add the graph as a third ranking in hybrid search (RRF) when the question names a graph entity.
 - **Datasets.** `POST /projects/{pid}/datasets` (multipart `file`: CSV, TSV, XLSX or JSON, up to 25 MB) → 201 dataset with
   `profile: {rows, columns: [{name, dtype, kind: numeric|categorical|datetime|text, missing, unique, sample}], duplicate_rows,

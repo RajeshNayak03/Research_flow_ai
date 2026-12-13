@@ -655,3 +655,22 @@ def test_sql_over_datasets_is_read_only_and_bounded(client, fake):
     assert prompt["route"] == ["local"]  # dataset schemas stay local in a private project
     signup(client, "b@x.com")
     assert client.post(f"/api/v1/projects/{pid}/sql", json={"query": "select 1"}).status_code == 404
+
+
+def test_graph_build_where_every_model_call_failed_is_reported_as_failed(client, fake, monkeypatch):
+    import time
+    from ai_engine.agents import graph as kg
+
+    def busy(*a, **k):
+        raise TimeoutError("model busy")
+    monkeypatch.setattr(kg, "complete", busy)
+    signup(client)
+    pid = project(client)
+    upload(client, pid)
+    assert client.post(f"/api/v1/projects/{pid}/graph", json={}).status_code == 202
+    for _ in range(100):
+        g = client.get(f"/api/v1/projects/{pid}/graph").json()
+        if g["status"]["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert g["status"]["status"] == "failed" and g["entities"] == [], g  # not "done" with an empty graph

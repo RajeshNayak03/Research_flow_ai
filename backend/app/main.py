@@ -18,6 +18,7 @@ from . import config  # first: puts ai_engine and the repo root on sys.path
 import ai_engine
 from ai_engine import discovery
 from ai_engine.discovery import ACADEMIC
+from ai_engine.ingestion.parse import LOW_OCR_CONFIDENCE
 import llm_gateway.config as gw
 
 from . import db as dbm, discover, export, ingest, llm, rag
@@ -93,7 +94,7 @@ def project_out(p: Project, db: DB):
 
 def doc_out(d: Document):
     return {k: getattr(d, k) for k in ("id", "project_id", "filename", "kind", "size", "status", "error", "pages",
-                                       "chunks", "source", "created_at")}
+                                       "chunks", "source", "ocr", "created_at")}
 
 
 def own_project(db: DB, user: User, pid: str) -> Project:
@@ -237,7 +238,7 @@ def get_page(did: str, page: int, user: User = Depends(current_user), db: DB = D
     cs = db.query(Chunk).filter_by(document_id=d.id, page=page).order_by(Chunk.idx).all()
     if not cs:
         raise HTTPException(404, "Page not found")
-    return {"document_id": d.id, "page": page, "pages": d.pages,
+    return {"document_id": d.id, "page": page, "pages": d.pages, "ocr_confidence": cs[0].ocr_confidence,
             "chunks": [{"chunk_id": c.id, "text": c.text} for c in cs]}
 
 
@@ -503,6 +504,13 @@ def _research_job(rid: str, cancel: threading.Event) -> None:
         _cancels.pop(rid, None)
 
 
+def _ocr_note(cites: list[dict]) -> list[str]:
+    """Flag citations whose text came from low-confidence OCR, so a reader checks them against the page image."""
+    low = sorted({c["n"] for c in cites if c.get("ocr_confidence") is not None and c["ocr_confidence"] < LOW_OCR_CONFIDENCE})
+    return [f"Citation{'s' if len(low) > 1 else ''} {', '.join(f'[{n}]' for n in low)} come{'' if len(low) > 1 else 's'} from "
+            "scanned pages read with OCR at low confidence; check the wording against the original page."] if low else []
+
+
 def _research_result(pid: str, item: dict) -> dict:
     contra = item.get("contradictions", [])
     text, cites = rag.renumber(item["answer"] or "", item["citations"],
@@ -520,7 +528,8 @@ def _research_result(pid: str, item: dict) -> dict:
                                        "text": rag.number_claim(c["text"], ids),
                                        "citations": [ids[i] for i in c["evidence_ids"] if i in ids]} for c in table["cells"]]}
     return _save(pid, "deep", text, cites, item.get("model"), item["status"], claims=claims,
-                 limitations=item.get("limitations", []), contradictions=contradictions, comparison=comparison)
+                 limitations=item.get("limitations", []) + _ocr_note(cites), contradictions=contradictions,
+                 comparison=comparison)
 
 
 FACT_TEXT = {"supported": "The searched sources support this claim.",
@@ -535,7 +544,7 @@ def _fact_result(pid: str, item: dict) -> dict:
     evidence = [{"citation": ids[e["evidence_id"]], "relation": e["relation"], "rationale": e["rationale"]}
                 for e in item["evidence"] if e["evidence_id"] in ids]
     return _save(pid, "fact_check", FACT_TEXT[item["verdict"]], cites, item.get("model"), item["status"],
-                 limitations=item["limitations"], verdict=item["verdict"], evidence=evidence)
+                 limitations=item["limitations"] + _ocr_note(cites), verdict=item["verdict"], evidence=evidence)
 
 
 @api.post("/research", status_code=201)

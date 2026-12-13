@@ -2,10 +2,11 @@
 import threading
 from typing import Callable, Iterator
 
-from . import config
+from . import config, routing
 from .agents import evidence as checks
 from .agents.research import MAX_EVIDENCE, Cancelled, build_graph, propose_plan, report
-from .ingestion import IngestError, chunk_pages, parse
+from .ingestion import IngestError, chunk_code, chunk_pages, parse
+from .ingestion.parse import CODE_EXT
 from .rag.answer import generate, relevant
 from .rag.citations import label
 from .rag.rewrite import rewrite_query
@@ -38,6 +39,9 @@ def ingest_document(project_id: str, doc_id: str, path: str, title: str | None =
     from pathlib import Path
 
     pages = parse(path)
+    if Path(path).suffix.lower() in CODE_EXT:
+        n = _engine()[0].add(project_id, doc_id, title or Path(path).name, chunk_code(pages))
+        return {"doc_id": doc_id, "pages": len(pages), "chunks": n}
     return ingest_pages(project_id, doc_id, title or Path(path).name, pages)
 
 
@@ -88,16 +92,21 @@ def answer_stream(project_id: str, question: str, allow_cloud: bool = False,
     yield {"type": "done", **result}
 
 
-def plan_research(question: str) -> list[str]:
+def plan_research(question: str, mode: str = "deep") -> list[str]:
     """Proposed sub-questions for the user to review before run_research(subquestions=...)."""
-    return propose_plan(question)
+    return propose_plan(question, mode)
+
+
+def route_question(question: str, has_documents: bool) -> dict:
+    """Which research mode fits the question (workflow §4); the user can override it."""
+    return routing.route(question, has_documents)
 
 
 def run_research(project_id: str, question: str, on_event: Callable[[dict], None] | None = None,
                  max_loops: int = 2, allow_cloud: bool = False, doc_ids: list[str] | None = None,
                  subquestions: list[str] | None = None, cancel=None,
-                 discover: Callable[[str], dict] | None = None) -> dict:
-    """Deep research: plan (or use the approved subquestions), retrieve per sub-question, synthesize,
+                 discover: Callable[[str], dict] | None = None, mode: str = "deep") -> dict:
+    """Deep research (mode deep | academic | comparative | technical): plan (or use the approved subquestions), retrieve per sub-question, synthesize,
     verify claims, retry weak claims (bounded). cancel: a threading.Event; raises Cancelled once set.
     discover(query) -> {"doc_ids", "titles", "counts", "errors"}: optional source-discovery tool that ingests
     papers/web results for a query into this project before retrieval (see backend/app/discover.py)."""
@@ -106,7 +115,8 @@ def run_research(project_id: str, question: str, on_event: Callable[[dict], None
     graph = build_graph(store, reranker, emit, cancel, discover)
     # recursion_limit backs up max_loops: 6 nodes per loop plus slack.
     state = graph.invoke({"project_id": project_id, "question": question, "doc_ids": doc_ids,
-                          "allow_cloud": allow_cloud, "max_loops": max_loops, "subquestions": subquestions},
+                          "allow_cloud": allow_cloud, "max_loops": max_loops, "subquestions": subquestions,
+                          "mode": mode},
                          {"recursion_limit": 7 * (max_loops + 2)})
     result = report(state)
     emit({"type": "done", "status": result["status"]})
@@ -168,5 +178,5 @@ def extract_paper(project_id: str, doc_id: str, title: str, allow_cloud: bool = 
     return {f: v and {"value": v["value"], "evidence": _public(by_id[v["evidence_id"]])} for f, v in row.items()}
 
 
-__all__ = ["check_fact", "extract_paper", "Cancelled", "IngestError", "configure", "ingest_document", "ingest_pages", "delete_document", "search", "answer",
+__all__ = ["route_question", "check_fact", "extract_paper", "Cancelled", "IngestError", "configure", "ingest_document", "ingest_pages", "delete_document", "search", "answer",
            "answer_stream", "plan_research", "run_research"]

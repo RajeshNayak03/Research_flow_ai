@@ -11,6 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 MAX_BYTES = 50 * 1024 * 1024  # matches the upload limit in the requirements
+# Source code and config for technical research (workflow §11): read as text, chunked at definitions.
+CODE_EXT = {".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".go", ".rs", ".c", ".h", ".cpp", ".hpp", ".cs", ".rb",
+            ".php", ".kt", ".swift", ".scala", ".sql", ".sh", ".json", ".yaml", ".yml", ".toml", ".ipynb"}
 OCR_LANG = os.getenv("RF_OCR_LANG", "eng")  # Tesseract language codes, e.g. "eng+deu"
 OCR_DPI = 300
 OCR_MIN_CHARS = 20  # a page with less text than this and an image on it is treated as scanned
@@ -39,11 +42,11 @@ def parse(path: str | Path) -> list[Page]:
         pages = _parse_pdf(path)
     elif suffix == ".docx":
         pages = _parse_docx(path)
-    elif suffix in (".txt", ".md"):
+    elif suffix in (".txt", ".md") or suffix in CODE_EXT:
         # Plain text has no pages; treat the whole file as page 1.
         pages = [Page(1, path.read_text(encoding="utf-8", errors="replace"))]
     else:
-        raise IngestError(f"Unsupported file type: {suffix or 'none'}. Use PDF, DOCX, TXT or MD.")
+        raise IngestError(f"Unsupported file type: {suffix or 'none'}. Use PDF, DOCX, TXT, MD or a source code file.")
     pages = [p for p in pages if p.text.strip()]
     if not pages:
         raise IngestError("No extractable text. The file is empty, or a scanned image OCR could not read.")

@@ -2,7 +2,7 @@
 status, page text for the evidence viewer, and authorization."""
 import ai_engine
 from ai_engine.ingestion import parse
-from ai_engine.ingestion.parse import LOW_OCR_CONFIDENCE
+from ai_engine.ingestion.parse import CODE_EXT, LOW_OCR_CONFIDENCE
 
 from .db import Chunk, Document, SessionLocal
 
@@ -16,6 +16,8 @@ def detect_kind(filename: str, head: bytes) -> str | None:
         return "docx"
     if ext in ("txt", "md") and b"\x00" not in head:
         return "txt"
+    if "." + ext in CODE_EXT and b"\x00" not in head:  # source code for technical research
+        return "code"
     return None
 
 

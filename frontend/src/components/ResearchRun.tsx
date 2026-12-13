@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, CheckCircle2, FileText, Loader2, Plus, RotateCcw, Square, Trash2 } from "lucide-react";
 import { Badge, Button, ButtonLink, Card, StateView, Toast, cx, inputCls } from "@/components/ui";
 import { ResultView } from "@/components/LiveAnswer";
-import { RUN_ACTIVE, approvePlan, cancelRun, getProject, getRun, startResearch, watchRun, type ProgressEvent, type ResearchRun } from "@/lib/api";
+import { RUN_ACTIVE, approvePlan, cancelRun, getProject, getRun, startResearch, watchRun, type ProgressEvent, type ResearchRun, type RunMode } from "@/lib/api";
 import { useApp, type Session } from "@/lib/store";
 import { useToast } from "@/lib/use-toast";
 
@@ -23,6 +23,9 @@ export const runSession = (r: ResearchRun): Session => ({
 });
 
 /** Deep research run: plan review -> live agent steps -> verified answer. Everything is read from the server. */
+const MODE_LABEL: Record<RunMode, string> = { deep: "Deep research", academic: "Academic research", comparative: "Comparative research",
+  technical: "Technical research", fact_check: "Fact check" };
+
 export function ResearchRunView({ runId }: { runId: string }) {
   const router = useRouter();
   const update = useApp((s) => s.updateSession);
@@ -61,7 +64,7 @@ export function ResearchRunView({ runId }: { runId: string }) {
   const startAgain = async () => {
     setBusy(true);
     try {
-      const r = await startResearch(run.project_id, run.question, run.document_ids ?? undefined);
+      const r = await startResearch(run.project_id, run.question, run.document_ids ?? undefined, run.options ?? {});
       addSession(runSession(r));
       router.replace(`/app/projects/${r.project_id}/research/${r.id}`);
     } catch (e) { show((e as Error).message); setBusy(false); }
@@ -72,11 +75,18 @@ export function ResearchRunView({ runId }: { runId: string }) {
     <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 py-6 md:px-8">
       <header>
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted">
-          <Badge>{run.options?.mode === "fact_check" ? "Fact check" : run.options?.mode === "academic" ? "Academic research" : "Deep research"}</Badge><span>{project.data?.name ?? "Project"}</span><span>·</span>
+          <Badge>{MODE_LABEL[run.options?.mode ?? "deep"]}</Badge><span>{project.data?.name ?? "Project"}</span><span>·</span>
           <time dateTime={run.created_at}>{new Date(run.created_at).toLocaleString()}</time>
           <Badge>{STATUS_LABEL[run.status]}</Badge>
         </div>
         <h1 className="mt-2 text-2xl font-semibold leading-snug">{run.question}</h1>
+        {run.options?.routing && (
+          <p className="mt-2 text-sm text-muted">
+            {run.options.routing.mode === run.options.mode ? "Mode picked automatically" : `Auto suggested ${run.options.routing.mode.replace("_", " ")}; you chose ${MODE_LABEL[run.options.mode ?? "deep"].toLowerCase()}`}
+            {run.options.routing.reason && `: ${run.options.routing.reason}`}
+            {run.options.routing.assumptions.length > 0 && ` Assumed: ${run.options.routing.assumptions.join("; ")}.`}
+          </p>
+        )}
       </header>
 
       {run.status === "planning" && (
@@ -167,6 +177,7 @@ function Steps({ events, running, busy, onCancel }: { events: ProgressEvent[]; r
     if (e.type === "evidence") return [{ text: `${e.count} evidence passages collected so far`, sub: true }];
     if (e.type === "verification") return [{ text: `${e.supported} of ${e.total} claims supported by their citations`, sub: true }];
     if (e.type === "contradictions") return [{ text: e.count ? `${e.count} disagreement(s) between sources found` : "No disagreement between sources found", sub: true }];
+    if (e.type === "comparison") return [{ text: e.count ? `Comparison table: ${e.count} checked cell(s)` : "No comparison table: the evidence didn't cover the items on shared points", sub: true }];
     return [];
   });
   return (

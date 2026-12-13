@@ -52,7 +52,7 @@ class Document(Base):
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     filename: Mapped[str] = mapped_column(String)
-    kind: Mapped[str] = mapped_column(String)  # pdf | docx | txt (uploads) | paper | web (source discovery)
+    kind: Mapped[str] = mapped_column(String)  # pdf | docx | txt | code (uploads) | paper | web (source discovery)
     size: Mapped[int] = mapped_column(Integer)
     sha256: Mapped[str] = mapped_column(String, index=True)
     status: Mapped[str] = mapped_column(String, default="queued")  # queued|parsing|embedding|ready|failed

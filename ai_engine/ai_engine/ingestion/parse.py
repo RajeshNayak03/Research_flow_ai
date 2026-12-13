@@ -1,8 +1,20 @@
-"""Turn an uploaded file into pages of text, keeping 1-based page numbers for citations."""
+"""Turn an uploaded file into pages of text, keeping 1-based page numbers for citations.
+
+PDFs (workflow §5, "Scanned or complex layout? -> OCR or layout-aware extraction"):
+- a page with no text layer but an image is read with Tesseract OCR, and its mean word confidence is kept so
+  citations from it can be flagged as uncertain;
+- two-column pages are read column by column instead of across;
+- tables found by PyMuPDF are written as Markdown rows in place of their loose cell text.
+"""
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
 MAX_BYTES = 50 * 1024 * 1024  # matches the upload limit in the requirements
+OCR_LANG = os.getenv("RF_OCR_LANG", "eng")  # Tesseract language codes, e.g. "eng+deu"
+OCR_DPI = 300
+OCR_MIN_CHARS = 20  # a page with less text than this and an image on it is treated as scanned
+LOW_OCR_CONFIDENCE = 80.0  # mean word confidence (0-100) below which OCR text is flagged as uncertain
 
 
 class IngestError(Exception):
@@ -13,6 +25,7 @@ class IngestError(Exception):
 class Page:
     number: int  # 1-based, as printed in the citation
     text: str
+    ocr_confidence: float | None = None  # mean Tesseract word confidence 0-100; None = text layer, not OCR
 
 
 def parse(path: str | Path) -> list[Page]:
@@ -25,7 +38,7 @@ def parse(path: str | Path) -> list[Page]:
     if suffix == ".pdf":
         pages = _parse_pdf(path)
     elif suffix == ".docx":
-        pages = [Page(1, _parse_docx(path))]
+        pages = _parse_docx(path)
     elif suffix in (".txt", ".md"):
         # Plain text has no pages; treat the whole file as page 1.
         pages = [Page(1, path.read_text(encoding="utf-8", errors="replace"))]
@@ -33,8 +46,7 @@ def parse(path: str | Path) -> list[Page]:
         raise IngestError(f"Unsupported file type: {suffix or 'none'}. Use PDF, DOCX, TXT or MD.")
     pages = [p for p in pages if p.text.strip()]
     if not pages:
-        # shortcut: scanned PDFs have no text layer; add OCR (PyMuPDF + Tesseract) when needed.
-        raise IngestError("No extractable text. The file may be a scanned image without OCR.")
+        raise IngestError("No extractable text. The file is empty, or a scanned image OCR could not read.")
     return pages
 
 
@@ -48,18 +60,136 @@ def _parse_pdf(path: Path) -> list[Page]:
     with doc:
         if doc.needs_pass:
             raise IngestError("PDF is password protected.")
-        return [Page(i + 1, page.get_text("text")) for i, page in enumerate(doc)]
+        out = []
+        for i, page in enumerate(doc):
+            text = _layout_text(page)
+            if len(text.strip()) < OCR_MIN_CHARS and page.get_images():
+                text, conf = _ocr(page)
+                out.append(Page(i + 1, text, round(conf, 1)))
+            else:
+                out.append(Page(i + 1, text))
+        return out
 
 
-def _parse_docx(path: Path) -> str:
+def _layout_text(page) -> str:
+    """Page text in reading order, with tables as Markdown. Single-column pages keep PyMuPDF's block order."""
+    blocks = _blocks(page)
+    tables = []
+    try:
+        tables = [(t.bbox, t.to_markdown().strip()) for t in page.find_tables().tables]
+    except Exception:  # table detection is best effort; the plain text is still there
+        pass
+    for n, (bbox, md) in enumerate(tables, start=1):
+        x0, y0, x1, y1 = bbox
+        inside = lambda b: x0 <= (b[0] + b[2]) / 2 <= x1 and y0 <= (b[1] + b[3]) / 2 <= y1  # noqa: E731
+        first = next((i for i, b in enumerate(blocks) if inside(b)), len(blocks))
+        blocks = [b for b in blocks if not inside(b)]
+        blocks.insert(min(first, len(blocks)), (x0, y0, x1, y1, f"[Table {n}]\n{md}"))
+    return "\n\n".join(b[4] for b in _reading_order(blocks, page.rect.width))
+
+
+def _blocks(page) -> list[tuple]:
+    """Text blocks (x0, y0, x1, y1, text). MuPDF can join lines of both columns that share a baseline into one
+    block; such a block is split back into its left and right lines."""
+    mid, out = page.rect.width / 2, []
+    for b in page.get_text("dict")["blocks"]:
+        if b["type"] != 0:
+            continue
+        lines = [(ln["bbox"], "".join(s["text"] for s in ln["spans"])) for ln in b["lines"]]
+        lines = [(bb, t) for bb, t in lines if t.strip()]
+        sides = [[ln for ln in lines if ln[0][2] <= mid], [ln for ln in lines if ln[0][0] >= mid]]
+        groups = sides if all(sides) and len(sides[0]) + len(sides[1]) == len(lines) else [lines]
+        for g in groups:
+            if g:
+                out.append((min(bb[0] for bb, _ in g), min(bb[1] for bb, _ in g), max(bb[2] for bb, _ in g),
+                            max(bb[3] for bb, _ in g), "\n".join(t.strip() for _, t in g)))
+    return out
+
+
+def _reading_order(blocks: list[tuple], width: float) -> list[tuple]:
+    """Two-column pages: read the left column, then the right, between full-width blocks (titles, figures)."""
+    mid = width / 2
+    left = [b for b in blocks if b[2] <= mid + 5]
+    right = [b for b in blocks if b[0] >= mid - 5]
+    if len(left) < 2 or len(right) < 2:
+        return blocks  # not two columns: the PDF's own order is usually right
+    out, band = [], []
+    for b in sorted(blocks, key=lambda b: (b[1], b[0])):
+        if b[0] < mid - 5 and b[2] > mid + 5:  # spans both columns: finish the columns above it first
+            out += sorted(band, key=lambda b: ((b[0] + b[2]) / 2 >= mid, b[1]))
+            out.append(b)
+            band = []
+        else:
+            band.append(b)
+    return out + sorted(band, key=lambda b: ((b[0] + b[2]) / 2 >= mid, b[1]))
+
+
+def _ocr(page) -> tuple[str, float]:
+    """Tesseract OCR of one rendered page: (text, mean word confidence 0-100)."""
+    missing = IngestError("This PDF is a scanned image. Install Tesseract OCR (see ai_engine/README.md) to read it.")
+    try:
+        import pytesseract
+        from PIL import Image
+    except ImportError as e:
+        raise missing from e
+    if cmd := os.getenv("TESSERACT_CMD"):  # Windows: the installer doesn't put tesseract.exe on PATH
+        pytesseract.pytesseract.tesseract_cmd = cmd
+    pix = page.get_pixmap(dpi=OCR_DPI)
+    img = Image.frombytes("RGB" if pix.n < 4 else "RGBA", (pix.width, pix.height), pix.samples)
+    try:
+        data = pytesseract.image_to_data(img, lang=OCR_LANG, output_type=pytesseract.Output.DICT, timeout=120)
+    except pytesseract.TesseractNotFoundError as e:
+        raise missing from e
+    except pytesseract.TesseractError as e:  # e.g. a language pack that isn't installed
+        raise IngestError(f"OCR failed on page {page.number + 1}: {e.message}") from e
+    except RuntimeError as e:  # pytesseract's timeout (TesseractError is a RuntimeError too, so it goes first)
+        raise IngestError(f"OCR timed out on page {page.number + 1}.") from e
+    lines: dict[tuple, list[str]] = {}
+    confs = []
+    for word, conf, *key in zip(data["text"], data["conf"], data["block_num"], data["par_num"], data["line_num"]):
+        if word.strip() and float(conf) >= 0:
+            lines.setdefault(tuple(key), []).append(word)
+            confs.append(float(conf))
+    text, prev = [], None
+    for key, words in lines.items():  # Tesseract returns words in reading order
+        if prev is not None and key[:2] != prev[:2]:
+            text.append("")  # blank line between paragraphs
+        text.append(" ".join(words))
+        prev = key
+    return "\n".join(text), (sum(confs) / len(confs) if confs else 0.0)
+
+
+def _parse_docx(path: Path) -> list[Page]:
     import docx  # python-docx
+    from docx.oxml.ns import qn
+    from docx.table import Table
 
     try:
         d = docx.Document(str(path))
     except Exception as e:
         raise IngestError(f"Could not open DOCX: {e}") from e
-    # DOCX has no fixed pages; everything cites page 1, tables included as rows.
-    parts = [p.text for p in d.paragraphs]
-    for table in d.tables:
-        parts += [" | ".join(c.text for c in row.cells) for row in table.rows]
-    return "\n".join(parts)
+    # DOCX has no fixed pages. Pages are split at explicit page breaks and at the breaks Word saved from its
+    # last layout (w:lastRenderedPageBreak), so numbers match Word's when the file was saved by Word.
+    # shortcut: files from other editors carry only explicit breaks, so their later page numbers can run low.
+    pages, cur = [], []
+
+    def new_page():
+        nonlocal cur
+        if "".join(cur).strip():  # consecutive breaks (explicit + rendered at the same spot) count once
+            pages.append("".join(cur))
+            cur = []
+
+    for el in d.element.body.iterchildren():
+        if el.tag == qn("w:p"):
+            for node in el.iter(qn("w:t"), qn("w:br"), qn("w:lastRenderedPageBreak"), qn("w:tab")):
+                if node.tag == qn("w:t"):
+                    cur.append(node.text or "")
+                elif node.tag == qn("w:tab"):
+                    cur.append("\t")
+                elif node.tag == qn("w:lastRenderedPageBreak") or node.get(qn("w:type")) == "page":
+                    new_page()
+            cur.append("\n")
+        elif el.tag == qn("w:tbl"):
+            cur += [" | ".join(c.text for c in row.cells) + "\n" for row in Table(el, d._body).rows]
+    pages.append("".join(cur))
+    return [Page(i + 1, t) for i, t in enumerate(pages)]

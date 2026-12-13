@@ -209,7 +209,7 @@ def report(state: State) -> dict:
     # Passages behind a contradiction are cited too, even if the answer text doesn't use them.
     contra_ids = {s["evidence_id"] for c in contra for s in c["sides"]}
     extra = contra_ids - {c["evidence_id"] for c in r["citations"]}
-    keep = ("evidence_id", "doc_id", "title", "page", "text", "char_start", "char_end", "score")
+    keep = ("evidence_id", "doc_id", "title", "page", "text", "char_start", "char_end", "score", "ocr_confidence")
     return {
         "question": state["question"],
         "status": status,

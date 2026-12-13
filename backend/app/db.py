@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, create_engine, event, inspect, text
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from . import config
@@ -65,6 +65,9 @@ class Document(Base):
     # Comparison-table row (MS §5.7): {"status": running|done|failed, "fields": {method, dataset, sample_size, results,
     # limitations: {value, evidence} | None}, "error"}. None until extraction is asked for.
     extraction: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Scanned pages read with OCR: {"pages": [n, ...], "mean_confidence": 0-100, "low_confidence_pages": [n, ...]}.
+    # None when every page had a text layer.
+    ocr: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
@@ -75,6 +78,7 @@ class Chunk(Base):
     page: Mapped[int] = mapped_column(Integer)
     idx: Mapped[int] = mapped_column(Integer)
     text: Mapped[str] = mapped_column(Text)
+    ocr_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)  # page read with OCR: mean word confidence
 
 
 class Message(Base):

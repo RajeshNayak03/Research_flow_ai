@@ -322,3 +322,23 @@ def test_old_database_gets_new_columns(tmp_path):
 
 def test_claims_use_the_answers_citation_numbers():
     assert rag.number_claim("Both discuss it [E3, E1].", {"E1": 2, "E3": 1}) == "Both discuss it [1][2]."
+
+
+def test_scanned_pdf_is_ocrd_and_low_confidence_is_flagged(client, monkeypatch):
+    import pymupdf as fitz
+    import importlib
+    parse_mod = importlib.import_module("ai_engine.ingestion.parse")  # the package re-exports a function named parse
+
+    # The real OCR is tested in ai_engine; here Tesseract is faked so CI needs no binary.
+    monkeypatch.setattr(parse_mod, "_ocr", lambda page: ("Transformers rely on self attention to model tokens", 62.0))
+    doc = fitz.open()
+    doc.new_page().insert_image(fitz.Rect(0, 0, 100, 100), pixmap=fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 10, 10), 0))
+    signup(client)
+    pid = project(client)
+    did = upload(client, pid, doc.tobytes(), "scan.pdf").json()["id"]
+    d = client.get(f"/api/v1/documents/{did}").json()
+    assert d["status"] == "ready", d
+    assert d["ocr"] == {"pages": [1], "mean_confidence": 62.0, "low_confidence_pages": [1]}
+    assert client.get(f"/api/v1/documents/{did}/pages/1").json()["ocr_confidence"] == 62.0
+    r = client.post("/api/v1/chat", json={"project_id": pid, "message": ASK, "mode": "document"})
+    assert dict(events(r.text))["job.completed"]["citations"][0]["ocr_confidence"] == 62.0

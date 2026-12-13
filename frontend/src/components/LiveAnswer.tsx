@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { Cloud, Copy, Cpu, Loader2, RotateCcw, Square } from "lucide-react";
 import { Badge, Button, Card, StateView, Toast, cx } from "@/components/ui";
-import { chat, getDocuments, type ChatResult, type Citation, type FactVerdict, type Verdict } from "@/lib/api";
+import { LOW_OCR, chat, getDocuments, type ChatResult, type Citation, type FactVerdict, type Verdict } from "@/lib/api";
 import { useApp, type Session } from "@/lib/store";
 import { useToast } from "@/lib/use-toast";
 
@@ -200,7 +200,10 @@ function Source({ c, projectId, active, onFocus }: { c: Citation; projectId: str
     <li id={`source-${c.n}`} className={cx("flex items-start gap-3 p-4", active && "bg-highlight/40")}>
       <button onClick={onFocus} className="grid h-6 min-w-6 place-items-center rounded bg-highlight text-xs font-semibold text-primary" aria-label={`Highlight source ${c.n}`}>{c.n}</button>
       <div className="min-w-0 flex-1">
-        <p className="font-medium">{c.filename} <span className="font-normal text-muted">· page {c.page}</span></p>
+        <p className="font-medium">{c.filename} <span className="font-normal text-muted">· page {c.page}</span>
+          {c.ocr_confidence != null && <Badge className={cx("ml-2", c.ocr_confidence < LOW_OCR && "border-warn/50 text-warn")}
+            title="Read from a scanned page with OCR; the wording may differ from the original">
+            OCR {Math.round(c.ocr_confidence)}%{c.ocr_confidence < LOW_OCR && " · check original"}</Badge>}</p>
         <p className={cx("mt-1 text-sm text-ink-2", !active && "line-clamp-2")}>{c.passage}</p>
         <Link href={`/app/projects/${projectId}/sources/${c.document_id}?page=${c.page}${c.char_start != null ? `&start=${c.char_start}&end=${c.char_end}` : ""}`} className="mt-1 inline-block text-sm text-primary underline">Open in document</Link>
       </div>

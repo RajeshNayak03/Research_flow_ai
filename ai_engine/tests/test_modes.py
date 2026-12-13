@@ -50,3 +50,10 @@ def test_technical_mode_adds_its_rules_to_the_answer_prompt(eng, fake_llm, monke
     eng.ingest_pages("p", "d1", "api.py", [Page(1, "def search(query, limit=10): returns hits from the index")])
     eng.run_research("p", "How does search() limit results?", subquestions=[], mode="technical")
     assert any("Keep exact identifiers" in s for s in seen)
+
+
+def test_comparison_cells_the_verifier_could_not_check_are_dropped(eng, fake_llm):
+    eng.ingest_pages("p", "d1", "Doc", [Page(1, "Method A is fast on retrieval benchmarks."), Page(2, "Method B is slow.")])
+    fake_llm.verdict = "no idea"  # not a verdict: the claim comes back "unverified"
+    r = eng.run_research("p", "Compare method A and method B on speed", subquestions=[], mode="comparative")
+    assert r["comparison"] is None or all(c["verdict"] in ("supported", "partial") for c in r["comparison"]["cells"])

@@ -38,3 +38,18 @@ def test_graph_lookup_adds_passages_to_retrieval(eng, fake_llm):
     boosted = hybrid_search(store, reranker, "p", ["what does enzyme x do"], rerank=False, graph=lambda q: [pid])
     assert pid in {p["id"] for p in boosted}
     assert [p["id"] for p in boosted].index(pid) <= ([p["id"] for p in plain].index(pid) if pid in {p["id"] for p in plain} else 99)
+
+
+def test_failed_model_calls_are_counted_not_hidden():
+    from ai_engine import llm
+    from ai_engine.agents import graph
+
+    def broken(messages, **kw):
+        raise TimeoutError("model busy")
+    llm.set_llm(broken)
+    try:
+        stats = {}
+        ents, rels = graph.extract([{"id": "c1", "text": "Rubisco fixes carbon."}] * 5, stats=stats)
+        assert (ents, rels) == ([], []) and stats == {"batches": 2, "failed_batches": 2}
+    finally:
+        llm.set_llm(None)

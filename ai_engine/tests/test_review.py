@@ -80,3 +80,22 @@ def test_review_and_screening_through_the_engine(eng, fake_llm, pdf, tmp_path):
     fake_llm.review["screen"] = {"decision": "include", "reason": "fits", "evidence_id": "E1"}
     s = eng.screen_document("p", "d2", "Two", ["coral"], [])
     assert s["decision"] == "include" and s["evidence"]["doc_id"] == "d2"
+
+
+def test_screening_accepts_a_failed_inclusion_criterion(fake_llm):
+    inc, exc = ["Studies of coral reefs"], ["Lab-only studies"]
+    fake_llm.review["screen"] = {"decision": "exclude", "criterion": "Studies of coral reefs", "reason": "about rubisco",
+                                 "evidence_id": "E1"}
+    got = screen("A", EV[:2], inc, exc)
+    assert got["decision"] == "exclude" and got["criterion"] == "Studies of coral reefs"
+
+
+def test_theme_replies_with_loose_group_numbers_and_citations_are_read(fake_llm, monkeypatch):
+    from ai_engine.agents import review
+    monkeypatch.setattr(review, "cluster", lambda v, k: [0, 0, 1, 1, 2])
+    fake_llm.review["themes"] = {"themes": [
+        {"group": "Group 1", "name": "Coral bleaching", "summary": "Heat bleaches corals (E1, E2)."},
+        {"group": "2", "name": "Carbon fixation", "summary": "Rubisco fixes carbon [E3-E4]."}]}
+    got = themes(EV, VEC)
+    assert [t["name"] for t in got] == ["Coral bleaching", "Carbon fixation"]
+    assert got[0]["summary"] == "Heat bleaches corals [E1, E2]." and got[1]["summary"] == "Rubisco fixes carbon [E3, E4]."

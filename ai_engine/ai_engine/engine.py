@@ -165,6 +165,11 @@ def run_research(project_id: str, question: str, on_event: Callable[[dict], None
         emit({"type": "status", "step": "budget", "message": f"Stopped early: {exhausted}"})
     finally:
         budgets.current.reset(token)
+    if exhausted is None and b.model_calls >= b.max_model_calls:
+        # Every allowed call was used, so a step may have been skipped or cut short even though no call was refused
+        # (seen with Qwen: 5 of 5 calls, then "not enough evidence" with no word about the budget).
+        exhausted = f"the limit of {b.max_model_calls} model calls was reached"
+        emit({"type": "status", "step": "budget", "message": f"Stopped early: {exhausted}"})
     state = flow.get_state(cfg).values
     if not state.get("question"):  # stopped before the first step finished
         state = {"question": question, "mode": mode}
@@ -217,10 +222,12 @@ def build_knowledge_graph(project_id: str, allow_cloud: bool = False, doc_ids: l
                           on_progress: Callable[[int, int], None] | None = None) -> dict:
     """Entities and relations from the project's passages (agents/graph.py). Each relation carries its passage."""
     store, _ = _engine()
-    entities, rels = kg.extract(store.passages(project_id, doc_ids), allow_cloud, on_progress)
+    stats: dict = {}
+    entities, rels = kg.extract(store.passages(project_id, doc_ids), allow_cloud, on_progress, stats)
     keep = ("id", "doc_id", "title", "page", "text", "char_start", "char_end")
     return {"entities": entities, "relations": [{**{k: r[k] for k in ("source", "target", "label")},
-                                                  "passage": {k: r["passage"].get(k) for k in keep}} for r in rels]}
+                                                  "passage": {k: r["passage"].get(k) for k in keep}} for r in rels],
+            **stats}
 
 
 def extract_paper(project_id: str, doc_id: str, title: str, allow_cloud: bool = False) -> dict:

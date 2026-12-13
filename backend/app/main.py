@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, time, timezone
 import random
@@ -150,6 +151,7 @@ def register(body: Register, req: Request, resp: Response, tasks: BackgroundTask
 # shortcut: failed logins counted in memory per email+IP (reset on restart); move to Redis with several workers
 _failed_logins: dict[tuple[str, str], list[float]] = {}
 LOGIN_MAX_FAILS, LOGIN_WINDOW_S = 5, 15 * 60
+log = logging.getLogger("researchflow")  # tracebacks the user-facing messages below leave out
 
 
 @api.post("/auth/login")
@@ -515,6 +517,7 @@ async def chat(body: ChatIn, user: User = Depends(current_user), db: DB = Depend
         except llm.ModelUnavailable as e:
             yield ev("job.failed", {"error": f"No model available: {e}"})
         except Exception:
+            log.exception("chat failed in project %s", p.id)
             yield ev("job.failed", {"error": "Something went wrong while answering. Check that Ollama is running, then try again."})
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache, no-transform"})
@@ -986,6 +989,7 @@ def _research_job(rid: str, cancel: threading.Event, resume: bool = False) -> No
     except ValueError as e:
         _update_run(rid, WORKER_RUN, status="failed", error=str(e))
     except Exception:
+        log.exception("research run %s failed", rid)
         _update_run(rid, WORKER_RUN, status="failed",
                     error="Something went wrong during research. Check that Ollama is running, then try again.")
     finally:
@@ -1275,6 +1279,7 @@ def _extract_job(pid: str, doc_ids: list[str], allow_cloud: bool) -> None:
             fields = ai_engine.extract_paper(pid, did, title, allow_cloud=allow_cloud)
             out = {"status": "done", "fields": fields}
         except Exception:
+            log.exception("extraction failed for document %s", did)
             out = {"status": "failed", "error": "Extraction failed. Check that Ollama is running, then try again."}
         with dbm.SessionLocal() as s:
             if d := s.get(Document, did):  # the document may have been deleted meanwhile
@@ -1440,6 +1445,7 @@ def _screen_job(pid: str, doc_ids: list[str], criteria: dict, allow_cloud: bool)
             out = {**ai_engine.screen_document(pid, did, title, criteria["inclusion"], criteria["exclusion"], allow_cloud),
                    "by": "model"}
         except Exception:
+            log.exception("screening failed for document %s", did)
             out = {"status": "failed", "decision": None, "error": "Screening failed. Check that Ollama is running."}
         with dbm.SessionLocal() as s:
             d = s.get(Document, did)
@@ -1492,6 +1498,7 @@ def _review_job(pid: str, doc_ids: list[str], allow_cloud: bool) -> None:
     try:
         out = {"status": "done", **ai_engine.review_themes(pid, doc_ids, allow_cloud), "built_at": dbm.now().isoformat()}
     except Exception:
+        log.exception("themes and gaps failed in project %s", pid)
         out = {"status": "failed", "error": "Finding themes failed. Check that Ollama is running, then try again."}
     with dbm.SessionLocal() as s:
         if p := s.get(Project, pid):
@@ -1603,7 +1610,10 @@ def _graph_job(pid: str, doc_ids: list[str] | None, allow_cloud: bool) -> None:
                 s.commit()
     try:
         g = ai_engine.build_knowledge_graph(pid, allow_cloud, doc_ids, progress)
+        if g.get("batches") and g.get("failed_batches") == g["batches"]:
+            raise RuntimeError(f"all {g['batches']} extraction calls failed")
     except Exception:
+        log.exception("graph build failed in project %s", pid)
         with dbm.SessionLocal() as s:
             if p := s.get(Project, pid):
                 p.graph_status = {"status": "failed", "error": "Graph extraction failed. Check that Ollama is running, then try again."}
@@ -1626,7 +1636,8 @@ def _graph_job(pid: str, doc_ids: list[str] | None, allow_cloud: bool) -> None:
                 s.add(GraphRelation(project_id=pid, source_id=ents[r["source"]].id, target_id=ents[r["target"]].id,
                                     label=r["label"], document_id=ps["doc_id"], chunk_id=ps["id"], page=ps["page"],
                                     passage=ps["text"], char_start=ps.get("char_start"), char_end=ps.get("char_end")))
-        p.graph_status = {"status": "done", "built_at": dbm.now().isoformat(), "documents": len(doc_ids) if doc_ids else None}
+        p.graph_status = {"status": "done", "built_at": dbm.now().isoformat(), "documents": len(doc_ids) if doc_ids else None,
+                          "failed_batches": g.get("failed_batches", 0), "batches": g.get("batches", 0)}
         s.commit()
     graphdb.sync(pid)
 

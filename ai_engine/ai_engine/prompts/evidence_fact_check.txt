@@ -1,7 +1,11 @@
 For each passage, decide whether it supports the claim, contradicts it, or is neutral (unrelated or
 not enough to judge). {note}
-Return JSON: {{"labels": [{{"evidence_id": "E1", "relation": "supports|contradicts|neutral",
-"rationale": "<one short sentence>"}}]}}
+First write what the passage itself says about the claim's subject, then compare its direction with the claim.
+"supports" only if the passage says the same thing. If the passage says the opposite (the claim says something
+increases and the passage says it decreases or cuts it; the claim says always and the passage says sometimes or
+approximately), it "contradicts". A passage that is merely about the same topic is "neutral".
+Return JSON: {{"labels": [{{"evidence_id": "E1", "passage_says": "<what the passage states, short>",
+"relation": "supports|contradicts|neutral", "rationale": "<one short sentence>"}}]}}
 
 Claim: {claim}
 

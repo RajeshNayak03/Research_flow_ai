@@ -1,6 +1,8 @@
 """Literature review (workflow §9): themes across sources, research gaps, and screening against criteria.
 Passages are grouped in code from their embeddings; the model only names groups, proposes gaps and screening
 decisions, and every passage id it returns is checked here."""
+import re
+
 import numpy as np
 
 from ..rag.citations import cited_ids, strip_invalid
@@ -35,13 +37,35 @@ def cluster(vectors: list[list[float]], k: int) -> list[int]:
     return [int(a) for a in assign]
 
 
+def _group_no(g) -> int | None:
+    """1, "1" and "Group 1" all mean group 1."""
+    m = re.search(r"\d+", str(g)) if g is not None else None
+    return int(m.group()) if m else None
+
+
+_LOOSE = re.compile(r"[\[(]?\b(E\d+(?:\s*(?:[,;]|[-–]|and)\s*E\d+)*)\b[\])]?")
+
+
+def _bracket_ids(text: str) -> str:
+    """Models write passage ids as [E1], (E1), E1, [E1; E2] or [E1-E3]; turn them all into [E1, E2, E3] so the
+    citation check can read them instead of dropping the summary."""
+    def fix(m):
+        ids = []
+        for part in re.split(r"\s*(?:[,;]|and)\s*", m.group(1)):
+            r = re.fullmatch(r"E(\d+)\s*[-–]\s*E(\d+)", part)
+            ids += [f"E{i}" for i in range(int(r[1]), int(r[2]) + 1)] if r and int(r[2]) - int(r[1]) < 20 else [part]
+        return f"[{', '.join(ids)}]"
+    return _LOOSE.sub(fix, text)
+
+
 def themes(evidence: list[dict], vectors: list[list[float]], allow_cloud: bool = False) -> list[dict]:
     """evidence: labelled passages, vectors: their embeddings. Returns [{name, summary, evidence_ids}] for groups
     that span at least two documents, largest first. A summary citing a passage outside its group loses that
     citation; one left with no citation is dropped (the group and its passages stay)."""
     if len({e["doc_id"] for e in evidence}) < 2:
         return []
-    k = min(MAX_THEMES, max(1, round((len(evidence) / 3) ** 0.5)))  # ~3 passages a source: 4 sources -> 2 themes
+    # About one theme per two sources: 4 sources -> 2 themes, 9 -> 4 (the old square-root rule gave 9 sources 2 themes).
+    k = min(MAX_THEMES, max(1, round(len({e["doc_id"] for e in evidence}) / 2)))
     groups: dict[int, list[dict]] = {}
     for e, g in zip(evidence, cluster(vectors, k)):
         groups.setdefault(g, []).append(e)
@@ -50,13 +74,15 @@ def themes(evidence: list[dict], vectors: list[list[float]], allow_cloud: bool =
         return []
     block = "\n\n".join(f"Group {n}:\n{_items(g)}" for n, g in enumerate(kept, start=1))
     raw = _ask(_NAME.format(note=DATA_NOTE, groups=block), "verify", allow_cloud)
-    named = {t.get("group"): t for t in raw.get("themes", []) if isinstance(t, dict)} \
-        if isinstance(raw.get("themes"), list) else {}
+    listed = [t for t in raw.get("themes", []) if isinstance(t, dict)] if isinstance(raw.get("themes"), list) else []
+    named = {_group_no(t.get("group")): t for t in listed}
+    if None in named and len(listed) == len(kept):  # no usable group numbers: the reply follows the group order
+        named = dict(enumerate(listed, start=1))
     out = []
     for n, g in enumerate(kept, start=1):
         t = named.get(n, {})
         ids = {e["evidence_id"] for e in g}
-        summary, _ = strip_invalid(str(t.get("summary") or "").strip(), ids)
+        summary, _ = strip_invalid(_bracket_ids(str(t.get("summary") or "").strip()), ids)
         out.append({"name": str(t.get("name") or "").strip()[:80] or f"Theme {n}",
                     "summary": summary if cited_ids(summary) else "",
                     "evidence_ids": [e["evidence_id"] for e in g]})
@@ -94,7 +120,9 @@ def screen(title: str, evidence: list[dict], inclusion: list[str], exclusion: li
     crit = str(raw.get("criterion") or "").strip()
     eid = raw.get("evidence_id") if raw.get("evidence_id") in by_id else None
     reason = str(raw.get("reason") or "").strip() or ("screener unavailable" if not raw else "")
-    known = [c.strip().lower() for c in exclusion if c.strip()]
+    # A source is excluded either for meeting an exclusion criterion or for failing an inclusion criterion. Accepting
+    # only exclusion criteria pushed models to name one that didn't fit (a retrieval paper excluded as "security").
+    known = [c.strip().lower() for c in exclusion + inclusion if c.strip()]
     named = crit and any(c in crit.lower() or crit.lower() in c for c in known)  # copied, maybe trimmed
     if decision != "unsure" and (eid is None or (decision == "exclude" and not named)):
         decision, reason = "unsure", f"Needs your decision: the model's answer couldn't be checked ({reason or 'no reason'})."

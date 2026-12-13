@@ -3,7 +3,7 @@ import threading
 from typing import Callable, Iterator
 
 from . import config, routing
-from .agents import evidence as checks
+from .agents import evidence as checks, graph as kg
 from .agents import budget as budgets
 from .agents.research import MAX_EVIDENCE, Cancelled, build_graph, propose_plan, report
 from .ingestion import IngestError, chunk_code, chunk_pages, parse
@@ -78,7 +78,7 @@ def answer(project_id: str, question: str, allow_cloud: bool = False,
 
 
 def answer_stream(project_id: str, question: str, allow_cloud: bool = False,
-                  doc_ids: list[str] | None = None, history: list[dict] | None = None) -> Iterator[dict]:
+                  doc_ids: list[str] | None = None, history: list[dict] | None = None, graph=None) -> Iterator[dict]:
     """Event generator for SSE: standalone, evidence, model, delta, done. history: earlier turns of this project's
     conversation; a follow-up is first rewritten into a standalone question, which is what gets searched and answered."""
     store, reranker = _engine()
@@ -87,7 +87,7 @@ def answer_stream(project_id: str, question: str, allow_cloud: bool = False,
     if question != asked:
         yield {"type": "standalone", "question": question}
     evidence = label(relevant(hybrid_search(store, reranker, project_id, rewrite_query(question),
-                                            doc_ids=doc_ids)))
+                                            doc_ids=doc_ids, graph=graph)))
     yield {"type": "evidence", "items": [_public(e) for e in evidence]}
     result = generate(question, evidence, allow_cloud)
     yield {"type": "model", **(result["model"] or {})}
@@ -126,7 +126,7 @@ def run_research(project_id: str, question: str, on_event: Callable[[dict], None
                  max_loops: int = 2, allow_cloud: bool = False, doc_ids: list[str] | None = None,
                  subquestions: list[str] | None = None, cancel=None,
                  discover: Callable[[str], dict] | None = None, mode: str = "deep",
-                 run_id: str | None = None, resume: bool = False, budget: dict | None = None) -> dict:
+                 run_id: str | None = None, resume: bool = False, budget: dict | None = None, graph=None) -> dict:
     """Deep research (mode deep | academic | comparative | technical) run by the supervisor graph in agents/research.py.
 
     run_id: checkpoint thread. With it, every finished step is saved to DATA_DIR/checkpoints.sqlite, and
@@ -142,7 +142,7 @@ def run_research(project_id: str, question: str, on_event: Callable[[dict], None
 
     store, reranker = _engine()
     emit = on_event or (lambda e: None)
-    graph = build_graph(store, reranker, emit, cancel, discover).compile(
+    flow = build_graph(store, reranker, emit, cancel, discover, graph).compile(
         checkpointer=_checkpointer() if run_id else InMemorySaver())
     # recursion_limit backs up max_loops: 5 supersteps per loop plus slack.
     cfg = {"configurable": {"thread_id": run_id or str(uuid.uuid4())}, "recursion_limit": 7 * (max_loops + 2),
@@ -151,18 +151,18 @@ def run_research(project_id: str, question: str, on_event: Callable[[dict], None
     token = budgets.current.set(b)
     exhausted = None
     try:
-        if resume and graph.get_state(cfg).next:
-            emit({"type": "status", "step": "resume", "message": f"Resuming from the last checkpoint ({', '.join(graph.get_state(cfg).next)})"})
-            graph.invoke(None, cfg)
+        if resume and flow.get_state(cfg).next:
+            emit({"type": "status", "step": "resume", "message": f"Resuming from the last checkpoint ({', '.join(flow.get_state(cfg).next)})"})
+            flow.invoke(None, cfg)
         else:
-            graph.invoke({"project_id": project_id, "question": question, "doc_ids": doc_ids, "allow_cloud": allow_cloud,
+            flow.invoke({"project_id": project_id, "question": question, "doc_ids": doc_ids, "allow_cloud": allow_cloud,
                           "max_loops": max_loops, "subquestions": subquestions, "mode": mode}, cfg)
     except budgets.BudgetExceeded as e:
         exhausted = str(e)
         emit({"type": "status", "step": "budget", "message": f"Stopped early: {exhausted}"})
     finally:
         budgets.current.reset(token)
-    state = graph.get_state(cfg).values
+    state = flow.get_state(cfg).values
     if not state.get("question"):  # stopped before the first step finished
         state = {"question": question, "mode": mode}
     result = report(state, exhausted) | {"budget": b.usage(), "budget_exhausted": exhausted}
@@ -210,6 +210,16 @@ def check_fact(project_id: str, claim: str, on_event: Callable[[dict], None] | N
             "limitations": limitations, "model": fc.get("model")}
 
 
+def build_knowledge_graph(project_id: str, allow_cloud: bool = False, doc_ids: list[str] | None = None,
+                          on_progress: Callable[[int, int], None] | None = None) -> dict:
+    """Entities and relations from the project's passages (agents/graph.py). Each relation carries its passage."""
+    store, _ = _engine()
+    entities, rels = kg.extract(store.passages(project_id, doc_ids), allow_cloud, on_progress)
+    keep = ("id", "doc_id", "title", "page", "text", "char_start", "char_end")
+    return {"entities": entities, "relations": [{**{k: r[k] for k in ("source", "target", "label")},
+                                                  "passage": {k: r["passage"].get(k) for k in keep}} for r in rels]}
+
+
 def extract_paper(project_id: str, doc_id: str, title: str, allow_cloud: bool = False) -> dict:
     """Comparison-table row for one indexed document: field -> {value, evidence passage} or None."""
     store, reranker = _engine()
@@ -225,5 +235,5 @@ def extract_paper(project_id: str, doc_id: str, title: str, allow_cloud: bool = 
     return {f: v and {"value": v["value"], "evidence": _public(by_id[v["evidence_id"]])} for f, v in row.items()}
 
 
-__all__ = ["route_question", "check_fact", "extract_paper", "Cancelled", "IngestError", "configure", "ingest_document", "ingest_pages", "delete_document", "search", "answer",
+__all__ = ["route_question", "build_knowledge_graph", "check_fact", "extract_paper", "Cancelled", "IngestError", "configure", "ingest_document", "ingest_pages", "delete_document", "search", "answer",
            "answer_stream", "plan_research", "run_research"]

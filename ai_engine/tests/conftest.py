@@ -42,6 +42,7 @@ class ScriptedLLM:
         self.contradictions = []  # what the contradiction finder returns
         self.relation = "supports"  # fact-check label for every passage
         self.extraction = {}  # paper extraction reply
+        self.graph = {}  # knowledge-graph extraction reply
         self.standalone = None  # follow-up rewrite reply; None = no usable answer
         self.route = None  # routing reply: {"mode": ..., "reason": ...}; None = no usable answer
 
@@ -64,6 +65,8 @@ class ScriptedLLM:
             ids = dict.fromkeys(re.findall(r"^\[(E\d+)\]", prompt, re.M))
             return json.dumps({"labels": [{"evidence_id": i, "relation": self.relation, "rationale": "r"}
                                           for i in ids]}), meta
+        if purpose == "verify" and '"relations"' in prompt:
+            return json.dumps(self.graph), meta
         if purpose == "verify" and '"sample_size"' in prompt:  # paper extraction
             return json.dumps(self.extraction), meta
         if purpose == "verify":

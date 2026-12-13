@@ -117,7 +117,7 @@ def propose_plan(question: str, mode: str = "deep") -> list[str]:
 
 
 def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None,
-                discover: Callable[[str], dict] | None = None):
+                discover: Callable[[str], dict] | None = None, graph=None):
     """Uncompiled graph; the engine compiles it with a checkpointer."""
 
     def guard():
@@ -163,7 +163,7 @@ def build_graph(store, reranker, emit: Callable[[dict], None], cancel=None,
         guard()
         emit({"type": "search", "query": q})
         found = {}
-        for p in relevant(hybrid_search(store, reranker, t["project_id"], [q], doc_ids=doc_ids)):
+        for p in relevant(hybrid_search(store, reranker, t["project_id"], [q], doc_ids=doc_ids, graph=graph)):
             found = _best(found, {p["id"]: p})
         return {"passages": found, "doc_ids": new, "searched": [q]}
 

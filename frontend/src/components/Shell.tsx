@@ -12,7 +12,7 @@ import { cx } from "@/components/ui";
 import { useApp } from "@/lib/store";
 import { useHydrated } from "@/lib/use-hydrated";
 
-// Navigation per UI_UX §6. "Preview modules" are later-phase screens shown with labelled sample data.
+// Navigation per UI_UX §6.
 const NAV: { group: string; items: { href: string; label: string; icon: ReactNode }[] }[] = [
   { group: "Workspace", items: [
     { href: "/app", label: "Dashboard", icon: <Home /> },
@@ -23,7 +23,7 @@ const NAV: { group: string; items: { href: string; label: string; icon: ReactNod
     { href: "/app/literature", label: "Literature review", icon: <LibraryBig /> },
     { href: "/app/citations", label: "Citation manager", icon: <BookMarked /> },
   ] },
-  { group: "Preview modules", items: [
+  { group: "Analysis", items: [
     { href: "/app/graph", label: "Knowledge graph", icon: <Network /> },
     { href: "/app/data", label: "Data analysis", icon: <BarChart3 /> },
   ] },

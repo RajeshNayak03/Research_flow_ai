@@ -19,6 +19,10 @@ rank-bm25>=0.2.2
 langgraph>=0.2
 langgraph-checkpoint-sqlite>=2.0  # research run checkpoints (resume after a restart)
 numpy
+# data analysis: statistics computed in code (workflow §11)
+pandas>=2.2
+scipy>=1.13
+openpyxl>=3.1
 sentence-transformers>=3.0
 # tests
 pytest>=8.0

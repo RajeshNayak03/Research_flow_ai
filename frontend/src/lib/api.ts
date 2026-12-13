@@ -73,7 +73,13 @@ const STATUS: Record<string, DocStatus> = { queued: "uploaded", parsing: "parsin
 /** Scanned pages read with OCR; mean word confidence 0-100. Pages under LOW_OCR are worth checking against the original. */
 export interface OcrInfo { pages: number[]; mean_confidence: number; low_confidence_pages: number[] }
 export const LOW_OCR = 80;
-export type RealDoc = SourceDoc & { version: number; replaces: string | null; error: string; pageCount: number; source: DocSource | null; ocr: OcrInfo | null; ocrByPage: Record<number, number> };
+/** A figure, table or numbered equation found on a PDF page; bbox in PDF points. */
+export interface Region { kind: "figure" | "table" | "equation"; label: string; caption: string; bbox: [number, number, number, number] }
+export type RealDoc = SourceDoc & { version: number; replaces: string | null; error: string; pageCount: number; source: DocSource | null; ocr: OcrInfo | null; ocrByPage: Record<number, number>;
+  regionsByPage: Record<number, Region[]>; hasImage: boolean };
+/** PNG of the original PDF page, or of one region of it (index into that page's regions). */
+export const pageImageUrl = (docId: string, page: number, region?: number) =>
+  `${BASE}/documents/${docId}/pages/${page}/image${region != null ? `?region=${region}` : ""}`;
 const PROVIDER: Record<string, string> = { openalex: "OpenAlex", crossref: "Crossref", arxiv: "arXiv", semantic_scholar: "Semantic Scholar", pubmed: "PubMed", web: "Web search", url: "a link you added" };
 const sourceType = (s: DocSource): SourceDoc["sourceType"] =>
   s.provider === "web" || s.provider === "url" ? "Web" : s.is_preprint ? "Preprint" : s.peer_reviewed ? "Peer-reviewed" : "Report";
@@ -86,6 +92,7 @@ const toDoc = (d: ApiDoc): RealDoc => {
     kind: d.kind, sourceType: s ? sourceType(s) : "Upload", status: STATUS[d.status] ?? "uploaded",
     version: d.version ?? 1, replaces: d.replaces ?? null,
     sizeKb: Math.round(d.size / 1024), addedAt: d.created_at.slice(0, 10), pages: [], error: d.error, pageCount: d.pages, source: s, ocr: d.ocr ?? null, ocrByPage: {},
+    regionsByPage: {}, hasImage: false,
   };
 };
 
@@ -103,8 +110,13 @@ export async function getDocument(id: string): Promise<RealDoc | null> {
   const doc = toDoc(d);
   if (d.status !== "ready") return doc;
   const pages = await Promise.all(Array.from({ length: d.pages }, (_, i) =>
-    req<{ page: number; ocr_confidence: number | null; chunks: { chunk_id: string; text: string }[] }>(`/documents/${id}/pages/${i + 1}`).catch(() => null)));
-  for (const p of pages) if (p && p.ocr_confidence != null) doc.ocrByPage[p.page] = p.ocr_confidence;
+    req<{ page: number; ocr_confidence: number | null; chunks: { chunk_id: string; text: string }[]; regions?: Region[]; has_image?: boolean }>(
+      `/documents/${id}/pages/${i + 1}`).catch(() => null)));
+  for (const p of pages) {
+    if (p && p.ocr_confidence != null) doc.ocrByPage[p.page] = p.ocr_confidence;
+    if (p?.regions?.length) doc.regionsByPage[p.page] = p.regions;
+    if (p?.has_image) doc.hasImage = true;
+  }
   doc.pages = pages.filter((p) => p !== null).map((p) => ({
     n: p.page, passages: p.chunks.map((c) => ({ id: c.chunk_id, text: c.text, section: `Page ${p.page}` })),
   }));

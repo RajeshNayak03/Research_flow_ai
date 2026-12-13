@@ -106,6 +106,10 @@ class Document(Base):
     # The earlier one becomes status "superseded": out of search, still openable from old citations.
     replaces: Mapped[str | None] = mapped_column(String, nullable=True)
     version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+    # PDF figures, tables and numbered equations: {page: [{kind, label, caption, bbox}]} (bbox in PDF points)
+    regions: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 

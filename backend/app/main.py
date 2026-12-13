@@ -383,7 +383,44 @@ def get_page(did: str, page: int, user: User = Depends(current_user), db: DB = D
     if not cs:
         raise HTTPException(404, "Page not found")
     return {"document_id": d.id, "page": page, "pages": d.pages, "ocr_confidence": cs[0].ocr_confidence,
-            "chunks": [{"chunk_id": c.id, "text": c.text} for c in cs]}
+            "chunks": [{"chunk_id": c.id, "text": c.text} for c in cs],
+            "regions": (d.regions or {}).get(str(page), []), "has_image": _pdf_file(d) is not None}
+
+
+def _pdf_file(d: Document):
+    """The uploaded PDF, if this document has one (fetched papers and web pages keep only their text)."""
+    path = _upload_path(d)
+    return path if d.kind == "pdf" and d.source is None and path.is_file() else None
+
+
+@api.get("/documents/{did}/regions")
+def list_regions(did: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """Every figure, table and numbered equation found in the PDF, in page order."""
+    d = own_doc(db, user, did)
+    return {"items": [{"page": int(p), "index": i, **r} for p, rs in sorted((d.regions or {}).items(), key=lambda x: int(x[0]))
+                      for i, r in enumerate(rs)]}
+
+
+@api.get("/documents/{did}/pages/{page}/image")
+def page_image(did: str, page: int, region: int | None = None, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """PNG of the original page, or of one region of it, to check extracted text against what the PDF shows."""
+    import pymupdf as fitz
+
+    d = own_doc(db, user, did)
+    path = _pdf_file(d)
+    if path is None or not 1 <= page <= (d.pages or 0):
+        raise HTTPException(404, "No page image for this document")
+    clip = None
+    if region is not None:
+        rs = (d.regions or {}).get(str(page), [])
+        if not 0 <= region < len(rs):
+            raise HTTPException(404, "Region not found")
+        x0, y0, x1, y1 = rs[region]["bbox"]
+        clip = fitz.Rect(x0 - 6, y0 - 6, x1 + 6, y1 + 6)
+    with fitz.open(path) as doc:
+        p = doc[page - 1]
+        png = p.get_pixmap(dpi=144, clip=clip & p.rect if clip else None).tobytes("png")
+    return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
 
 def sse(event_id: int, event: str, data: dict) -> str:

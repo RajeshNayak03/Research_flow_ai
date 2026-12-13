@@ -7,7 +7,7 @@ import html
 import io
 import re
 
-PROVIDER = {"openalex": "OpenAlex", "crossref": "Crossref", "arxiv": "arXiv", "semantic_scholar": "Semantic Scholar",
+PROVIDER = {"openalex": "OpenAlex", "crossref": "Crossref", "arxiv": "arXiv", "semantic_scholar": "Semantic Scholar", "pubmed": "PubMed",
             "web": "web search"}
 
 

@@ -32,12 +32,17 @@ def load(store, corpus: Path, chunk_tokens: int) -> None:
         store.add(PROJECT, f.name, f.name, chunk_pages(parse(f), chunk_tokens, chunk_tokens // 5))
 
 
-def methods(store, reranker, k: int) -> dict:
-    """Each method as question -> top-k passages, called separately so its latency is its own."""
-    return {"bm25": lambda q: store.sparse(PROJECT, q, k),
-            "dense": lambda q: store.dense(PROJECT, q, k),
-            "hybrid": lambda q: hybrid_search(store, reranker, PROJECT, [q], k, rerank=False),
-            "hybrid+rerank": lambda q: hybrid_search(store, reranker, PROJECT, [q], k)}
+def methods(store, reranker, k: int, llm: bool = False) -> dict:
+    """Each method as question -> top-k passages, called separately so its latency is its own.
+    With llm, also hybrid+rerank searched with the question plus a HyDE passage (its latency includes that call)."""
+    out = {"bm25": lambda q: store.sparse(PROJECT, q, k),
+           "dense": lambda q: store.dense(PROJECT, q, k),
+           "hybrid": lambda q: hybrid_search(store, reranker, PROJECT, [q], k, rerank=False),
+           "hybrid+rerank": lambda q: hybrid_search(store, reranker, PROJECT, [q], k)}
+    if llm:
+        from ..rag.rewrite import hyde_passage
+        out["hyde+rerank"] = lambda q: hybrid_search(store, reranker, PROJECT, [q, *filter(None, [hyde_passage(q)])], k)
+    return out
 
 
 def _answer(question: str, hits: list[dict]) -> dict:
@@ -60,7 +65,7 @@ def _answer(question: str, hits: list[dict]) -> dict:
 
 def evaluate(store, reranker, dataset: list[dict], k: int = 5, llm: bool = False) -> tuple[dict, list]:
     chunks = store._project_bm25(PROJECT)[1]
-    fns = methods(store, reranker, k)
+    fns = methods(store, reranker, k, llm)
     for fn in fns.values():
         fn("warm up")  # model loading and the BM25 build are not query latency
     rows = []

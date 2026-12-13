@@ -19,7 +19,7 @@ import httpx
 from . import config
 from .ingestion import Page, parse
 
-ACADEMIC = ["openalex", "crossref", "arxiv", "semantic_scholar"]
+ACADEMIC = ["openalex", "crossref", "arxiv", "semantic_scholar", "pubmed"]
 PROVIDERS = [*ACADEMIC, "web"]
 MAX_PDF_BYTES = 15 * 1024 * 1024
 

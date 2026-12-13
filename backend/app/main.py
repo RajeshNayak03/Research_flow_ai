@@ -523,7 +523,7 @@ _emit_lock = threading.Lock()  # sub-questions run in parallel threads; appends 
 _cancels: dict[str, threading.Event] = {}
 
 
-Provider = Literal["openalex", "crossref", "arxiv", "semantic_scholar", "web"]
+Provider = Literal["openalex", "crossref", "arxiv", "semantic_scholar", "pubmed", "web"]
 Domain = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=r"^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")]
 
 
@@ -540,7 +540,7 @@ class ResearchIn(BaseModel):
     project_id: str
     question: str = Field(min_length=8, max_length=4000)
     document_ids: list[str] | None = None
-    # academic: papers only, by default from all four academic APIs. deep: uploads plus any providers chosen.
+    # academic: papers only, by default from all five academic APIs. deep: uploads plus any providers chosen.
     # fact_check: `question` is the claim; no plan step, it runs at once (MS §5.10).
     # comparative and technical: deep research with their own planner and answer rules, plus a comparison table.
     mode: Literal["deep", "academic", "comparative", "technical", "fact_check"] = "deep"
@@ -653,6 +653,18 @@ def _start_worker(rid: str, resume: bool = False) -> None:
 TRANSIENT = (llm.ModelUnavailable, ConnectionError, TimeoutError)
 
 
+def _in_years(pid: str, doc_ids: list[str] | None, f: dict) -> list[str] | None:
+    """Temporal constraint (workflow §6) applied to the project's own sources too, not only to paper search: sources
+    with a known year outside year_from..year_to are left out of retrieval. Uploads without a year are kept."""
+    if not (f.get("year_from") or f.get("year_to")):
+        return doc_ids
+    with dbm.SessionLocal() as s:
+        q = s.query(Document.id, Document.source).filter_by(project_id=pid)
+        rows = q.filter(Document.id.in_(doc_ids)).all() if doc_ids is not None else q.all()
+    keep = lambda y: y is None or (y >= (f.get("year_from") or 0) and y <= (f.get("year_to") or 9999))  # noqa: E731
+    return [i for i, src in rows if keep((src or {}).get("year"))]
+
+
 def _research_job(rid: str, cancel: threading.Event, resume: bool = False) -> None:
     """Worker for one run. A transient failure (no model reachable, a dropped connection) puts the run in retry_wait,
     then it resumes from its last checkpoint; after the last retry it fails. Budget exhaustion ends it as partial."""
@@ -665,6 +677,7 @@ def _research_job(rid: str, cancel: threading.Event, resume: bool = False) -> No
         _update_run(rid, WORKER_RUN, status="running")
         providers = opts.get("providers") or []
         _wait_for_documents(rid, pid, doc_ids, cancel, need_docs=not providers)
+        doc_ids = _in_years(pid, doc_ids, opts.get("filters") or {})
         find = discover.make(pid, uid, providers, opts.get("filters")) if providers else None
         emit = lambda e: e["type"] != "done" and _emit(rid, e)
         for attempt in range(len(RETRY_DELAYS) + 1):

@@ -109,9 +109,10 @@ reranking are always local. Every model attempt is written to the Usage table th
 
 ## Source discovery (Phase 3, CR-0016)
 - `POST /research` also takes `mode` (`"deep"` default, or `"academic"`), `providers` (any of `openalex`, `crossref`,
-  `arxiv`, `semantic_scholar`, `web`) and `filters` `{year_from?, year_to?, include_preprints (true), peer_reviewed_only (false),
-  domains: [], exclude_domains: []}` (domains like `nature.com`; 422 otherwise). Academic mode defaults to the four paper
-  APIs and never uses `web`. Deep mode searches only uploads unless `providers` is given. With providers chosen, a project
+  `arxiv`, `semantic_scholar`, `pubmed`, `web`) and `filters` `{year_from?, year_to?, include_preprints (true), peer_reviewed_only (false),
+  domains: [], exclude_domains: []}` (domains like `nature.com`; 422 otherwise). Academic mode defaults to the five paper
+  APIs and never uses `web`. Year filters also apply to the project's own sources: one with a known year outside the range
+  is left out of the run's retrieval (uploads have no year and stay in). Deep mode searches only uploads unless `providers` is given. With providers chosen, a project
   needs no uploads (otherwise 409). The run echoes them in `options`.
 - During the run each query is searched on the chosen providers; new results are saved as documents with `kind` `paper` or
   `web` and a `source` object `{provider, url, doi, authors, year, venue, is_preprint, peer_reviewed, license, pdf_url,

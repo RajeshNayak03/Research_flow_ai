@@ -73,3 +73,13 @@ def test_no_history_means_no_rewrite_call(eng, pdf, fake_llm):
     events = list(eng.answer_stream("p", "Which enzyme fixes carbon?"))
     assert events[0]["type"] == "evidence" and events[-1]["standalone"] is None
     assert not any("prompt" in c for c in fake_llm.calls)
+
+
+def test_hyde_passage_is_an_extra_search_query_only_when_enabled(monkeypatch):
+    from ai_engine.rag import rewrite
+    replies = {"rewrite": '{"queries": ["q2"]}', "hyde": '{"passage": "Transformers use self attention."}'}
+    monkeypatch.setattr(rewrite, "complete", lambda msgs, **kw: (replies["hyde" if "hypothetical" in msgs[0]["content"]
+                                                                       or "paragraph" in msgs[0]["content"] else "rewrite"], {}))
+    assert rewrite.rewrite_query("What do transformers use?", hyde=False) == ["What do transformers use?", "q2"]
+    assert rewrite.rewrite_query("What do transformers use?", hyde=True) == ["What do transformers use?", "q2",
+                                                                            "Transformers use self attention."]

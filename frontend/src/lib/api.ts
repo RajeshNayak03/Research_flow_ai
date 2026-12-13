@@ -63,7 +63,7 @@ const STATUS: Record<string, DocStatus> = { queued: "uploaded", parsing: "parsin
 export interface OcrInfo { pages: number[]; mean_confidence: number; low_confidence_pages: number[] }
 export const LOW_OCR = 80;
 export type RealDoc = SourceDoc & { error: string; pageCount: number; source: DocSource | null; ocr: OcrInfo | null; ocrByPage: Record<number, number> };
-const PROVIDER: Record<string, string> = { openalex: "OpenAlex", crossref: "Crossref", arxiv: "arXiv", semantic_scholar: "Semantic Scholar", web: "Web search", url: "a link you added" };
+const PROVIDER: Record<string, string> = { openalex: "OpenAlex", crossref: "Crossref", arxiv: "arXiv", semantic_scholar: "Semantic Scholar", pubmed: "PubMed", web: "Web search", url: "a link you added" };
 const sourceType = (s: DocSource): SourceDoc["sourceType"] =>
   s.provider === "web" || s.provider === "url" ? "Web" : s.is_preprint ? "Preprint" : s.peer_reviewed ? "Peer-reviewed" : "Report";
 const toDoc = (d: ApiDoc): RealDoc => {
@@ -189,7 +189,7 @@ export function parseSse(block: string): ChatEvent | null {
 /** Workflow §8 states. partial: finished with unresolved evidence or a used-up budget; its report is still readable. */
 export type RunStatus = "planning" | "awaiting_approval" | "queued" | "running" | "retry_wait" | "verifying" | "completed" | "partial" | "failed" | "cancelled";
 export const RUN_FINISHED: RunStatus[] = ["completed", "partial"];
-export const ACADEMIC_PROVIDERS = ["openalex", "crossref", "arxiv", "semantic_scholar"] as const;
+export const ACADEMIC_PROVIDERS = ["openalex", "crossref", "arxiv", "semantic_scholar", "pubmed"] as const;
 export type Provider = (typeof ACADEMIC_PROVIDERS)[number] | "web";
 export interface SourceFilters {
   year_from?: number; year_to?: number; include_preprints?: boolean; peer_reviewed_only?: boolean; domains?: string[]; exclude_domains?: string[];

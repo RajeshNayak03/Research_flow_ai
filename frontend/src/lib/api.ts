@@ -27,11 +27,22 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 // ---------- accounts ----------
-export interface User { id: string; email: string; name: string }
+export interface User { id: string; email: string; name: string; email_verified?: boolean; mfa_enabled?: boolean }
 export const register = (name: string, email: string, password: string) =>
   req<User>("/auth/register", { method: "POST", body: JSON.stringify({ name, email, password }) });
-export const login = (email: string, password: string) =>
-  req<User>("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) });
+export const login = (email: string, password: string, code?: string) =>
+  req<User>("/auth/login", { method: "POST", body: JSON.stringify({ email, password, code }) });
+export const forgotPassword = (email: string) => req<{ sent: boolean }>("/auth/forgot", { method: "POST", body: JSON.stringify({ email }) });
+export const resetPassword = (token: string, password: string) =>
+  req<{ reset: boolean }>("/auth/reset", { method: "POST", body: JSON.stringify({ token, password }) });
+export const verifyEmail = (token: string) => req<{ email_verified: boolean }>("/auth/verify", { method: "POST", body: JSON.stringify({ token }) });
+export const resendVerification = () => req<{ sent: boolean }>("/me/verify-email", { method: "POST" });
+export const mfaSetup = () => req<{ secret: string; otpauth_uri: string }>("/me/mfa/setup", { method: "POST" });
+export const mfaEnable = (code: string) => req<{ mfa_enabled: boolean }>("/me/mfa/enable", { method: "POST", body: JSON.stringify({ code }) });
+export const mfaDisable = (password: string, code: string) =>
+  req<{ mfa_enabled: boolean }>("/me/mfa/disable", { method: "POST", body: JSON.stringify({ password, code }) });
+export interface AuditItem { action: string; detail: Record<string, string>; ip: string; at: string }
+export const getAudit = async () => (await req<{ items: AuditItem[] }>("/me/audit")).items;
 export const logout = () => req<void>("/auth/logout", { method: "POST" });
 export const getMe = () => req<User>("/me");
 export const deleteAccount = (password: string) => req<void>("/me/delete", { method: "POST", body: JSON.stringify({ password }) });

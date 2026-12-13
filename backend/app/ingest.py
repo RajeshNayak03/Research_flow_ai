@@ -12,8 +12,8 @@ def detect_kind(filename: str, head: bytes) -> str | None:
     ext = filename.lower().rsplit(".", 1)[-1]
     if ext == "pdf" and head.startswith(b"%PDF"):
         return "pdf"
-    if ext == "docx" and head.startswith(b"PK\x03\x04"):
-        return "docx"
+    if ext in ("docx", "pptx") and head.startswith(b"PK\x03\x04"):
+        return ext
     if ext in ("txt", "md") and b"\x00" not in head:
         return "txt"
     if "." + ext in CODE_EXT and b"\x00" not in head:  # source code for technical research

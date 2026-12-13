@@ -51,7 +51,8 @@ class Store:
                 id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{project_id}/{doc_id}/{i}")),
                 vector=v,
                 payload={"project_id": project_id, "doc_id": doc_id, "title": title, "chunk": i,
-                         "page": c.page, "text": c.text, "char_start": c.char_start, "char_end": c.char_end},
+                         "page": c.page, "text": c.text, "char_start": c.char_start, "char_end": c.char_end,
+                         "ocr_confidence": c.ocr_confidence},
             )
             for i, (c, v) in enumerate(zip(chunks, vectors))
         ]

@@ -33,10 +33,10 @@ Project: `{id, name, description, created_at, allow_cloud_for_documents (default
 | POST | /projects/{pid}/documents/upload | multipart `file`; PDF/DOCX/TXT checked by magic bytes; ≤ 25 MB; 202 document + `duplicate` flag (same SHA-256 in the project returns the existing one) |
 | GET | /projects/{pid}/documents | `{items: [document]}` |
 | GET/DELETE | /documents/{did} | DELETE removes original file, chunks and vectors |
-| GET | /documents/{did}/pages/{n} | `{document_id, page, pages, chunks: [{chunk_id, text}]}`: the page's full text (one entry) for the evidence viewer |
+| GET | /documents/{did}/pages/{n} | `{document_id, page, pages, ocr_confidence, chunks: [{chunk_id, text}]}` (`ocr_confidence` 0-100 when the page was a scanned image read with OCR, else null): the page's full text (one entry) for the evidence viewer |
 | GET | /documents/{did}/events | SSE `document.status` with the document each time status changes; ends at `ready`/`failed` |
 
-Document: `{id, project_id, filename, kind, size, status: queued|parsing|embedding|ready|failed, error, pages, chunks, created_at}`.
+Document: `{id, project_id, filename, kind, size, status: queued|parsing|embedding|ready|failed, error, pages, chunks, ocr, created_at}`. `ocr` is null unless some pages were scanned images: `{pages, mean_confidence, low_confidence_pages}` (confidence under 80 is flagged). Every citation also carries `ocr_confidence` (null for text-layer pages), and a research report lists low-confidence OCR citations under limitations.
 
 ## Chat (quick and document modes)
 `POST /chat` `{project_id, message, mode: "quick"|"document", document_ids?}` → SSE (deep research moved to `/research`, below):
@@ -65,14 +65,25 @@ Runs are saved in the `research_runs` table, so they survive a reload, another b
 
 | Method | Path | Result |
 |---|---|---|
-| POST | /research | `{project_id, question (8-4000 chars), document_ids?}` → 201 run in `planning`; the agent proposes sub-questions in the background. 409 if the project has no documents |
+| GET | /projects/{pid}/memory | `{items: [{id, role, content, created_at}], limit}`: the last messages (6) used to turn a follow-up into a standalone question. `/chat` then emits `query.rewritten {question}` and `job.completed.standalone`. The rewrite goes to the local model, because earlier answers quote documents |
+| DELETE | /projects/{pid}/memory | Forget all turns so far (the messages stay in `/messages`) → 204 |
+| DELETE | /projects/{pid}/memory/{mid} | Forget one message → 204 |
+| POST | /route | `{project_id, question}` → `{mode: quick\|document\|deep\|academic\|comparative\|technical\|fact_check\|data, reason, objective, entities, timeframe, assumptions, by: model\|rules}`. Only the question is sent to the light model; keyword rules decide if it can't. `document` is never returned for a project without ready documents. The client shows it and the user may override it |
+| POST | /research | `{project_id, question (8-4000 chars), document_ids?, mode?: deep\|academic\|comparative\|technical\|fact_check, providers?, filters?, routing?}` (`routing` = the `/route` answer the user accepted or overrode, saved in `options.routing`) → 201 run in `planning`; the agent proposes sub-questions in the background. 409 if the project has no documents |
 | GET | /projects/{pid}/research | `{items: [run]}`, newest first |
 | GET | /research/{rid} | run |
 | POST | /research/{rid}/approve | `{subquestions: [string ≤300 chars], ≤8 items, may be empty}` → run in `running`. Allowed from `awaiting_approval`, `cancelled` and `failed` (runs the saved plan again); 409 otherwise |
 | POST | /research/{rid}/cancel | run in `cancelled`. The worker stops before its next step and its result is discarded |
 | GET | /research/{rid}/events | SSE. `research.progress` (id = event number) replays the saved agent events, then follows live ones: `{type:"status", step, message}` (step: wait, plan, retrieve, synthesize, verify, refine), `{type:"plan", subquestions}`, `{type:"search", query}`, `{type:"evidence", count}`, `{type:"verification", supported, total}`. `run.status` (the run) whenever the status changes; the stream ends once the run is not `planning`/`running`. Resumes from `?after=n` or `Last-Event-ID` |
 
-Run: `{id, project_id, question, document_ids, status: planning|awaiting_approval|running|completed|failed|cancelled, plan, result, error, created_at, event_count}`.
+Run: `{id, project_id, question, document_ids, options, status, plan, result, error, created_at, event_count}`.
+Status follows workflow §8: `planning → awaiting_approval → queued → running ⇄ verifying`, `running → retry_wait → running`
+after a transient failure (no model reachable, dropped connection; waits 10/30/90 s with jitter, then resumes from the last
+checkpoint; fails after the third retry), ending in `completed`, `partial` (unresolved evidence or a used-up budget; the
+report is readable and exportable), `failed` or `cancelled`. Every finished agent step is checkpointed
+(`DATA_DIR/checkpoints.sqlite`), so after a server restart active runs are queued and resume where they stopped.
+`POST /research` takes `budget: {max_seconds 60-3600, max_model_calls 5-200, max_search_calls 0-60}` (defaults 1800/60/24);
+`result.budget` reports what was used and `result.budget_exhausted` why it stopped early, if it did.
 `result` has the `job.completed` shape above, with `status` `completed`, `partial` or `insufficient_evidence`, plus `claims: [{text, verdict:
 supported|partial|contradicted|unsupported|unverified, reason, citations: [n]}]` and `limitations`. `error` explains a failure, a planner
 that gave no sub-questions, or a run interrupted by a restart (a running run goes back to `awaiting_approval` with its plan kept).
@@ -109,6 +120,10 @@ reranking are always local. Every model attempt is written to the Usage table th
 - **Contradictions.** A completed deep or academic run's `result.contradictions` is `[{topic, sides: [{citation: n, position}]}]`:
   sources that disagree, each side pointing at a numbered citation from at least two different documents. Passages cited only by a
   contradiction are numbered after the answer's own citations. Extra progress event: `{type:"contradictions", count}`.
+- **Comparative and technical.** Same flow as deep research with their own planner and answer rules. A comparative result adds
+  `comparison: {items, dimensions, cells: [{item, dimension, text, verdict, citations: [n]}]}`; every cell cites passages and
+  passed claim verification (others are dropped and counted under limitations). Technical runs can use uploaded source code
+  (`kind: "code"`, chunked at top-level definitions).
 - **Fact check.** `POST /research` with `mode: "fact_check"` treats `question` as the claim. No plan step: the run starts in
   `running` (`plan: []`), can use `providers` and `filters` like deep mode, and can be cancelled and re-run with `/approve`. Its
   `result` adds `verdict: supported|contradicted|mixed|insufficient` and `evidence: [{citation: n, relation: supports|contradicts,

@@ -132,7 +132,8 @@ def test_deep_research_waits_for_plan_approval_then_streams_verified_claims(clie
 
     ev = events(client.get(f"/api/v1/research/{run['id']}/events").text)  # replayed from the database
     progress = [d for e, d in ev if e == "research.progress"]
-    assert [d["query"] for d in progress if d["type"] == "search"][:3] == [ASK, "edited sub question", "added one"]
+    # the three queries run in parallel, so their order varies
+    assert sorted(d["query"] for d in progress if d["type"] == "search")[:3] == sorted([ASK, "edited sub question", "added one"])
     assert ev[-1][0] == "run.status" and ev[-1][1]["status"] == "completed"
     later = events(client.get(f"/api/v1/research/{run['id']}/events?after={len(progress)}").text)
     assert [e for e, _ in later] == ["run.status"]
@@ -169,25 +170,82 @@ def test_cancel_stops_research_and_plan_can_run_again(client, fake, monkeypatch)
     assert [r["id"] for r in client.get(f"/api/v1/projects/{pid}/research").json()["items"]] == [rid]
 
 
-def test_restart_sends_interrupted_run_back_to_plan_review(client, fake):
-    from app import db as dbm
-    from app.db import ResearchRun
+class _Died(BaseException):
+    """Stands in for the process dying: the worker's `except Exception` doesn't catch it, so the run stays active."""
+
+
+def test_restart_resumes_an_interrupted_run_from_its_checkpoint(client, fake, monkeypatch):
+    from ai_engine.agents import research
     from app.main import app, lifespan
-    import asyncio
+    import asyncio, threading
     signup(client)
     pid = project(client)
     upload(client, pid)
     rid = client.post("/api/v1/research", json={"project_id": pid, "question": ASK}).json()["id"]
     wait_status(client, rid, "awaiting_approval")
-    with dbm.SessionLocal() as s:
-        s.get(ResearchRun, rid).status = "running"; s.commit()
+    real, died = research.find_contradictions, threading.Event()
 
+    def die(*a, **k):
+        died.set()
+        raise _Died()
+    monkeypatch.setattr(research, "find_contradictions", die)
+    monkeypatch.setattr(threading, "excepthook", lambda args: None)  # keep the simulated crash out of the output
+    client.post(f"/api/v1/research/{rid}/approve", json={"subquestions": ["x"]})
+    assert died.wait(5)
+    import time; time.sleep(0.2)
+    assert client.get(f"/api/v1/research/{rid}").json()["status"] in ("running", "verifying")
+    answers = sum(c["purpose"] == "answer" for c in fake.model.calls)
+
+    monkeypatch.setattr(research, "find_contradictions", real)
     async def restart():
         async with lifespan(app):
             pass
     asyncio.run(restart())
-    r = client.get(f"/api/v1/research/{rid}").json()
-    assert r["status"] == "awaiting_approval" and "restart" in r["error"] and r["plan"]
+    done = wait_status(client, rid, "completed", "partial", "failed")
+    assert done["status"] == "completed", done["error"]
+    assert sum(c["purpose"] == "answer" for c in fake.model.calls) == answers  # resumed, not started over
+    msgs = [d.get("message", "") for e, d in events(client.get(f"/api/v1/research/{rid}/events").text) if e == "research.progress"]
+    assert any(m.startswith("Resuming from the last checkpoint") for m in msgs)
+
+
+def test_transient_failure_waits_then_resumes(client, fake, monkeypatch):
+    from ai_engine.agents import research
+    from app import main
+    signup(client)
+    pid = project(client)
+    upload(client, pid)
+    rid = client.post("/api/v1/research", json={"project_id": pid, "question": ASK}).json()["id"]
+    wait_status(client, rid, "awaiting_approval")
+    real, calls = research.find_contradictions, []
+
+    def flaky(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ConnectionError("Ollama restarted")
+        return real(*a, **k)
+    monkeypatch.setattr(research, "find_contradictions", flaky)
+    monkeypatch.setattr(main, "RETRY_DELAYS", (0.01,))
+    client.post(f"/api/v1/research/{rid}/approve", json={"subquestions": []})
+    done = wait_status(client, rid, "completed", "partial", "failed")
+    assert done["status"] == "completed", done["error"]
+    assert sum(c["purpose"] == "answer" for c in fake.model.calls) == 1  # the retry resumed after the answer
+    msgs = [d.get("message", "") for e, d in events(client.get(f"/api/v1/research/{rid}/events").text) if e == "research.progress"]
+    assert any("Retrying in" in m for m in msgs)
+
+
+def test_budget_runs_out_as_partial_and_can_be_exported(client, fake):
+    signup(client)
+    pid = project(client)
+    upload(client, pid)
+    assert client.post("/api/v1/research", json={"project_id": pid, "question": ASK, "budget": {"max_model_calls": 1}}).status_code == 422
+    rid = client.post("/api/v1/research", json={"project_id": pid, "question": ASK, "budget": {"max_model_calls": 5}}).json()["id"]
+    wait_status(client, rid, "awaiting_approval")
+    fake.model.verdict = "unsupported"  # weak claims keep the agent looping: answer, verify, refine, answer, ...
+    client.post(f"/api/v1/research/{rid}/approve", json={"subquestions": []})
+    done = wait_status(client, rid, "completed", "partial", "failed")
+    assert done["status"] == "partial", done["error"]
+    assert "5 model calls" in done["result"]["budget_exhausted"] and done["result"]["limitations"][0].startswith("Stopped early")
+    assert client.get(f"/api/v1/research/{rid}/export?format=md").status_code == 200
 
 
 def test_users_cannot_see_each_others_data(client):
@@ -386,3 +444,93 @@ def test_dataset_summary_with_invented_numbers_is_rejected(client, fake):
     fake.model.answer_text = "x averages 7.3 across 4 rows."
     r = client.post(f"/api/v1/datasets/{d['id']}/summary").json()
     assert r["rejected"] is True and r["unknown_numbers"] == ["7.3"]
+
+
+def test_follow_up_uses_project_memory_which_can_be_cleared(client, fake):
+    signup(client)
+    pid = project(client)
+    upload(client, pid)
+    client.post("/api/v1/chat", json={"project_id": pid, "message": ASK, "mode": "document"})
+    mem = client.get(f"/api/v1/projects/{pid}/memory").json()["items"]
+    assert [m["role"] for m in mem] == ["user", "assistant"] and mem[0]["content"] == ASK
+
+    fake.model.standalone = "What do transformers use self attention for?"
+    r = client.post("/api/v1/chat", json={"project_id": pid, "message": "what is it used for?", "mode": "document"})
+    ev = dict(events(r.text))
+    assert ev["query.rewritten"]["question"] == fake.model.standalone
+    assert ev["job.completed"]["standalone"] == fake.model.standalone
+    assert next(c for c in fake.model.calls if "prompt" in c)["route"] == ["local"]  # memory holds document text
+
+    client.delete(f"/api/v1/projects/{pid}/memory/{mem[0]['id']}")
+    assert mem[0]["id"] not in [m["id"] for m in client.get(f"/api/v1/projects/{pid}/memory").json()["items"]]
+    client.delete(f"/api/v1/projects/{pid}/memory")
+    assert client.get(f"/api/v1/projects/{pid}/memory").json()["items"] == []
+    n = len(fake.model.calls)
+    client.post("/api/v1/chat", json={"project_id": pid, "message": ASK, "mode": "document"})
+    assert not any("prompt" in c for c in fake.model.calls[n:])  # nothing remembered, so no rewrite
+    assert len(client.get(f"/api/v1/projects/{pid}/messages").json()["items"]) == 6  # history itself is kept
+    assert client.get(f"/api/v1/projects/{pid}/memory").status_code == 200
+
+
+def test_memory_is_per_user(client):
+    signup(client)
+    pid = project(client)
+    client.post("/api/v1/auth/logout")
+    signup(client, "b@x.com")
+    assert client.get(f"/api/v1/projects/{pid}/memory").status_code == 404
+    assert client.delete(f"/api/v1/projects/{pid}/memory").status_code == 404
+
+
+def test_route_picks_a_mode_and_the_run_keeps_the_decision(client, fake):
+    signup(client)
+    pid = project(client)
+    r = client.post("/api/v1/route", json={"project_id": pid, "question": "What does the uploaded report conclude?"}).json()
+    assert r["mode"] == "quick" and r["by"] == "rules"  # document-only without documents is never chosen
+    fake.model.route = {"mode": "comparative", "reason": "Two methods.", "assumptions": ["2020 onwards"]}
+    upload(client, pid)
+    r = client.post("/api/v1/route", json={"project_id": pid, "question": "Transformers versus RNNs?"}).json()
+    assert r["mode"] == "comparative" and r["assumptions"] == ["2020 onwards"]
+    run = client.post("/api/v1/research", json={"project_id": pid, "question": ASK, "mode": "comparative", "routing": r}).json()
+    assert run["options"]["routing"]["reason"] == "Two methods."
+    run = wait_status(client, run["id"], "awaiting_approval")
+    client.post(f"/api/v1/research/{run['id']}/approve", json={"subquestions": []})
+    done = wait_status(client, run["id"], "completed", "failed")
+    table = done["result"]["comparison"]
+    assert table["items"] == ["A", "B"] and len(table["cells"]) == 1
+    cell = table["cells"][0]
+    assert cell["citations"] and cell["text"].endswith(f"[{cell['citations'][0]}].")  # same numbers as the report
+    assert {c["n"] for c in done["result"]["citations"]} >= set(cell["citations"])
+    md = client.get(f"/api/v1/research/{run['id']}/export?format=md").text
+    assert "## Comparison" in md and "A, speed: A is fast" in md
+
+
+def test_code_upload_is_indexed_for_technical_research(client):
+    signup(client)
+    pid = project(client)
+    src = b"import os\n\ndef search(query, limit=10):\n    return []\n\nclass Index:\n    pass\n"
+    d = upload(client, pid, src, "api.py").json()
+    assert d["kind"] == "code"
+    doc = client.get(f"/api/v1/documents/{d['id']}").json()
+    assert doc["status"] == "ready", doc
+    assert "def search" in client.get(f"/api/v1/documents/{d['id']}/pages/1").json()["chunks"][0]["text"]
+    assert upload(client, pid, b"\x00\x01binary", "x.py").status_code == 415
+
+
+def test_scanned_pdf_is_ocrd_and_low_confidence_is_flagged(client, monkeypatch):
+    import pymupdf as fitz
+    import importlib
+    parse_mod = importlib.import_module("ai_engine.ingestion.parse")  # the package re-exports a function named parse
+
+    # The real OCR is tested in ai_engine; here Tesseract is faked so CI needs no binary.
+    monkeypatch.setattr(parse_mod, "_ocr", lambda page: ("Transformers rely on self attention to model tokens", 62.0))
+    doc = fitz.open()
+    doc.new_page().insert_image(fitz.Rect(0, 0, 100, 100), pixmap=fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 10, 10), 0))
+    signup(client)
+    pid = project(client)
+    did = upload(client, pid, doc.tobytes(), "scan.pdf").json()["id"]
+    d = client.get(f"/api/v1/documents/{did}").json()
+    assert d["status"] == "ready", d
+    assert d["ocr"] == {"pages": [1], "mean_confidence": 62.0, "low_confidence_pages": [1]}
+    assert client.get(f"/api/v1/documents/{did}/pages/1").json()["ocr_confidence"] == 62.0
+    r = client.post("/api/v1/chat", json={"project_id": pid, "message": ASK, "mode": "document"})
+    assert dict(events(r.text))["job.completed"]["citations"][0]["ocr_confidence"] == 62.0

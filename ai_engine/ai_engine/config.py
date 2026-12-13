@@ -21,4 +21,10 @@ MIN_RERANK_SCORE = float(os.getenv("RF_MIN_RERANK_SCORE", "-2.0"))
 # Source discovery (papers and web) during research runs
 DISCOVER_PER_PROVIDER = int(os.getenv("RF_DISCOVER_PER_PROVIDER", "5"))  # results asked from each provider per query
 DISCOVER_NEW_PER_QUERY = int(os.getenv("RF_DISCOVER_NEW_PER_QUERY", "4"))  # new sources ingested per query
+# Research agent (workflow §8): sub-questions searched at once, and each run's budget. Two at a time keeps one
+# laptop GPU and the paper APIs' rate limits comfortable.
+SUBTASK_CONCURRENCY = int(os.getenv("RF_SUBTASK_CONCURRENCY", "2"))
+RUN_MAX_SECONDS = float(os.getenv("RF_RUN_MAX_SECONDS", "1800"))
+RUN_MAX_MODEL_CALLS = int(os.getenv("RF_RUN_MAX_MODEL_CALLS", "60"))
+RUN_MAX_SEARCH_CALLS = int(os.getenv("RF_RUN_MAX_SEARCH_CALLS", "24"))
 FULLTEXT_PER_RUN = int(os.getenv("RF_FULLTEXT_PER_RUN", "3"))  # open-access PDFs downloaded per run

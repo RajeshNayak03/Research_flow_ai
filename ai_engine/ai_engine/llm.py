@@ -25,6 +25,11 @@ def _gateway(messages, *, purpose, json_mode=False, private=False, allow_cloud=F
 
 def complete(messages: list[dict], *, purpose: str, json_mode: bool = False,
              private: bool = False, allow_cloud: bool = False) -> tuple[str, dict]:
-    """purpose: plan | rewrite | answer | verify. private=True whenever user-uploaded text is in the prompt."""
+    """purpose: plan | rewrite | answer | verify. private=True whenever user-uploaded text is in the prompt.
+    Inside a research run, each call counts against the run's budget (raises BudgetExceeded when used up)."""
+    from .agents import budget
+
+    if (b := budget.current.get()) is not None:
+        b.model_call()
     return (_llm or _gateway)(messages, purpose=purpose, json_mode=json_mode,
                               private=private, allow_cloud=allow_cloud)

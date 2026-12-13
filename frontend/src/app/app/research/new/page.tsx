@@ -5,7 +5,7 @@ import { Suspense, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Link2, Paperclip, Plus, X } from "lucide-react";
 import { Badge, Button, Card, Field, PageHeader, cx, inputCls } from "@/components/ui";
-import { ACADEMIC_PROVIDERS, getDocuments, parseDomains, getProjects, routeQuestion, startResearch, uploadDocument, type Provider, type RouteResult, type RunBudget, type RunMode, type SourceFilters } from "@/lib/api";
+import { ACADEMIC_PROVIDERS, getDocuments, parseDomains, getProjects, routeQuestion, startResearch, uploadDocument, addDocumentUrl, type Provider, type RouteResult, type RunBudget, type RunMode, type SourceFilters } from "@/lib/api";
 import { runSession } from "@/components/ResearchRun";
 import { pickResult, type ModeId } from "@/lib/mock-data";
 import { MODES, modeById } from "@/lib/modes";
@@ -103,6 +103,10 @@ function Composer() {
     for (const x of files.filter((f) => !f.error)) {
       try { uploaded.push((await uploadDocument(projectId, x.file)).doc.id); }
       catch (err) { setSubmitting(false); return setError(`${x.name}: ${(err as Error).message}`); }
+    }
+    for (const u of urls) {
+      try { uploaded.push((await addDocumentUrl(projectId, u)).doc.id); }
+      catch (err) { setSubmitting(false); return setError(`${u}: ${(err as Error).message}`); }
     }
     if (agentMode) { // real agent: the server proposes the plan, saves the run, and waits for approval
       const providers: Provider[] = [...(papers || mode === "academic" ? ACADEMIC_PROVIDERS : []), ...(web && mode !== "academic" ? ["web" as const] : [])];
@@ -231,7 +235,7 @@ function Composer() {
               </ul>
             </div>
             <div>
-              <p className="mb-2 text-sm font-medium">Add URLs <span className="font-normal text-muted">(fetched from Phase 3)</span></p>
+              <p className="mb-2 text-sm font-medium">Add URLs <span className="font-normal text-muted">(web pages or PDFs, added to the project)</span></p>
               <div className="flex gap-2">
                 <label className="sr-only" htmlFor="url-in">URL</label>
                 <input id="url-in" className={cx(inputCls, "flex-1")} placeholder="https://…" value={urlDraft} onChange={(e) => setUrlDraft(e.target.value)}

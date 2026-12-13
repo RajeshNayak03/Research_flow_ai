@@ -10,6 +10,7 @@ import ipaddress
 import re
 import socket
 import tempfile
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -106,8 +107,9 @@ def _public_host(host: str) -> bool:
     return all(ipaddress.ip_address(i[4][0].split("%")[0]).is_global for i in infos)
 
 
-def fetch_pdf(url: str) -> bytes:
-    """Download an open-access PDF: http(s) only, public hosts only (checked on every redirect), size-capped."""
+def fetch(url: str, max_bytes: int = MAX_PDF_BYTES) -> tuple[bytes, str]:
+    """Download a URL: http(s) only, public hosts only (checked on every redirect), size-capped.
+    Returns (body, content type)."""
     for _ in range(4):
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https") or not parts.hostname or not _public_host(parts.hostname):
@@ -121,12 +123,53 @@ def fetch_pdf(url: str) -> bytes:
             data = bytearray()
             for chunk in r.iter_bytes():
                 data += chunk
-                if len(data) > MAX_PDF_BYTES:
-                    raise ValueError("PDF too large")
-        if not data.startswith(b"%PDF"):
-            raise ValueError("not a PDF")
-        return bytes(data)
+                if len(data) > max_bytes:
+                    raise ValueError("file too large")
+            return bytes(data), r.headers.get("content-type", "")
     raise ValueError("too many redirects")
+
+
+def fetch_pdf(url: str) -> bytes:
+    """Download an open-access PDF (see fetch)."""
+    data, _ = fetch(url)
+    if not data.startswith(b"%PDF"):
+        raise ValueError("not a PDF")
+    return data
+
+
+class _Text(HTMLParser):
+    SKIP = {"script", "style", "noscript", "nav", "header", "footer", "aside", "form", "svg", "template"}
+    BLOCK = {"p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section", "article", "pre", "blockquote"}
+
+    def __init__(self):
+        super().__init__()
+        self.parts, self.title, self._skip, self._in_title = [], "", 0, False
+
+    def handle_starttag(self, tag, attrs):
+        self._skip += tag in self.SKIP
+        self._in_title |= tag == "title"
+        if tag in self.BLOCK:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        self._skip -= tag in self.SKIP and self._skip > 0
+        self._in_title &= tag != "title"
+        if tag in self.BLOCK:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+        elif not self._skip:
+            self.parts.append(data)
+
+
+def html_text(html: str) -> tuple[str, str]:
+    """(title, readable text) of a web page, without scripts, styles and navigation."""
+    p = _Text()
+    p.feed(html)
+    lines = (re.sub(r"[ \t\r\f\v]+", " ", line).strip() for line in "".join(p.parts).split("\n"))
+    return " ".join(p.title.split()), "\n".join(line for line in lines if line)
 
 
 def pages(r: dict, full_text: bool = False) -> tuple[list[Page], bool]:

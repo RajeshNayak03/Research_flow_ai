@@ -7,7 +7,9 @@ import random
 import threading
 import time as clock
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
+import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response, UploadFile
 from fastapi.concurrency import iterate_in_threadpool
 from fastapi.responses import StreamingResponse
@@ -139,11 +141,23 @@ def register(body: Register, resp: Response, db: DB = Depends(get_db)):
     return user_out(u)
 
 
+# shortcut: failed logins counted in memory per email+IP (reset on restart); move to Redis with several workers
+_failed_logins: dict[tuple[str, str], list[float]] = {}
+LOGIN_MAX_FAILS, LOGIN_WINDOW_S = 5, 15 * 60
+
+
 @api.post("/auth/login")
-def login(body: Login, resp: Response, db: DB = Depends(get_db)):
+def login(body: Login, req: Request, resp: Response, db: DB = Depends(get_db)):
+    key = (body.email.lower(), req.client.host if req.client else "")
+    cutoff = clock.monotonic() - LOGIN_WINDOW_S
+    fails = _failed_logins[key] = [t for t in _failed_logins.get(key, []) if t > cutoff]
+    if len(fails) >= LOGIN_MAX_FAILS:
+        raise HTTPException(429, "Too many wrong passwords. Wait 15 minutes and try again.")
     u = db.query(User).filter_by(email=body.email.lower()).first()
     if not u or not check_password(u, body.password):
+        fails.append(clock.monotonic())
         raise HTTPException(401, "Wrong email or password")
+    _failed_logins.pop(key, None)
     start_session(db, u, resp)
     return user_out(u)
 
@@ -156,6 +170,42 @@ def logout(req: Request, resp: Response, db: DB = Depends(get_db)):
 @api.get("/me")
 def me(user: User = Depends(current_user)):
     return user_out(user)
+
+
+@api.get("/me/export")
+def export_account(user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """Everything stored about the account as JSON: projects, source metadata, chat, research runs, datasets.
+    Uploaded files themselves are not included (download them from the source viewer)."""
+    out = []
+    for p in db.query(Project).filter_by(user_id=user.id).order_by(Project.created_at):
+        msgs = db.query(Message).filter_by(project_id=p.id).order_by(Message.created_at)
+        out.append({**project_out(p, db), "review": p.review, "criteria": p.criteria,
+                    "documents": [{**doc_out(d), "screening": d.screening, "integrity": d.integrity}
+                                  for d in db.query(Document).filter_by(project_id=p.id)],
+                    "messages": [{k: getattr(m, k) for k in ("role", "mode", "content", "citations", "model", "provider",
+                                                             "created_at")} for m in msgs],
+                    "research_runs": [run_out(r) for r in db.query(ResearchRun).filter_by(project_id=p.id)],
+                    "datasets": [{k: getattr(d, k) for k in ("id", "filename", "kind", "size", "profile", "created_at")}
+                                 for d in db.query(Dataset).filter_by(project_id=p.id)]})
+    body = json.dumps({"user": user_out(user), "exported_at": dbm.now().isoformat(), "projects": out}, default=str, indent=1)
+    return Response(body, media_type="application/json",
+                    headers={"Content-Disposition": 'attachment; filename="researchflow-account.json"'})
+
+
+class DeleteAccount(BaseModel):
+    password: str = Field(max_length=128)
+
+
+@api.post("/me/delete", status_code=204)
+def delete_account(body: DeleteAccount, req: Request, resp: Response, user: User = Depends(current_user),
+                   db: DB = Depends(get_db)):
+    """Deletes the account and everything in it: projects, files, search indexes, runs, datasets, usage."""
+    if not check_password(user, body.password):
+        raise HTTPException(403, "Wrong password")
+    for p in db.query(Project).filter_by(user_id=user.id).all():
+        _delete_project(db, p)
+    end_session(db, req, resp)
+    db.delete(db.get(User, user.id)); db.commit()
 
 
 # ---------- projects ----------
@@ -188,9 +238,14 @@ def patch_project(pid: str, body: ProjectPatch, user: User = Depends(current_use
 
 @api.delete("/projects/{pid}", status_code=204)
 def delete_project(pid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
-    p = own_project(db, user, pid)
+    _delete_project(db, own_project(db, user, pid))
+
+
+def _delete_project(db: DB, p: Project):
     for d in db.query(Document).filter_by(project_id=p.id):
         _remove_doc_files(d)
+    for ds in db.query(Dataset).filter_by(project_id=p.id):
+        _dataset_path(ds).unlink(missing_ok=True)
     db.delete(p); db.commit()
 
 
@@ -203,8 +258,7 @@ def _upload_path(d: Document):
 
 def _remove_doc_files(d: Document):
     ingest.delete_index(d.project_id, d.id)
-    if d.source is None:  # fetched papers and web results keep only their indexed text, no file
-        _upload_path(d).unlink(missing_ok=True)
+    _upload_path(d).unlink(missing_ok=True)  # fetched papers and web results have no file
 
 
 @api.post("/projects/{pid}/documents/upload", status_code=202)
@@ -222,6 +276,46 @@ async def upload(pid: str, file: UploadFile, tasks: BackgroundTasks, user: User 
         return {**doc_out(dup), "duplicate": True}
     d = Document(project_id=p.id, user_id=user.id, filename=(file.filename or "upload")[:255], kind=kind,
                  size=len(data), sha256=sha)
+    db.add(d); db.commit()
+    _upload_path(d).parent.mkdir(parents=True, exist_ok=True)
+    _upload_path(d).write_bytes(data)
+    tasks.add_task(ingest.process, d.id, str(_upload_path(d)))
+    return {**doc_out(d), "duplicate": False}
+
+
+class UrlIn(BaseModel):
+    url: str = Field(min_length=8, max_length=2000)
+
+
+@api.post("/projects/{pid}/documents/url", status_code=202)
+def add_url(pid: str, body: UrlIn, tasks: BackgroundTasks, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """Fetch a web page or PDF by URL (public hosts only, re-checked on every redirect) and index it like an upload."""
+    p = own_project(db, user, pid)
+    try:
+        data, ctype = discovery.fetch(body.url.strip(), config.MAX_UPLOAD_BYTES)
+    except ValueError as e:
+        msg = {"refused URL": "Only public http(s) addresses can be fetched.", "file too large": "The file is larger than 25 MB."}
+        raise HTTPException(422, msg.get(str(e), f"Couldn't fetch that URL: {e}"))
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"The site didn't return the page ({type(e).__name__}). Check the address and try again.")
+    host = urlsplit(body.url).hostname or "page"
+    if data.startswith(b"%PDF"):
+        kind, name = "pdf", (urlsplit(body.url).path.rstrip("/").rsplit("/", 1)[-1] or host)
+    elif "html" in ctype or "text/plain" in ctype:
+        page = data.decode("utf-8", errors="replace")
+        title, text = discovery.html_text(page) if "html" in ctype else ("", page)
+        text = discovery.clean(text)
+        if len(text.split()) < 30:
+            raise HTTPException(422, "That page has almost no readable text (it may need JavaScript or a sign-in).")
+        kind, name, data = "txt", title or host, text.encode()
+    else:
+        raise HTTPException(415, "That URL is not a web page or a PDF.")
+    sha = hashlib.sha256(data).hexdigest()
+    if dup := db.query(Document).filter_by(project_id=p.id, sha256=sha).filter(Document.status != "failed").first():
+        return {**doc_out(dup), "duplicate": True}
+    d = Document(project_id=p.id, user_id=user.id, filename=name[:255], kind=kind, size=len(data), sha256=sha,
+                 source={"url": body.url, "provider": "url", "full_text": True, "retrieved_at": dbm.now().isoformat(),
+                         "keys": sorted(discovery.keys({"url": body.url}))})
     db.add(d); db.commit()
     _upload_path(d).parent.mkdir(parents=True, exist_ok=True)
     _upload_path(d).write_bytes(data)
@@ -1311,7 +1405,7 @@ def dataset_summary(did: str, user: User = Depends(current_user), db: DB = Depen
 def usage(user: User = Depends(current_user), db: DB = Depends(get_db)):
     today = datetime.combine(datetime.now(timezone.utc).date(), time.min, tzinfo=timezone.utc)
     rows = db.query(Usage.provider, Usage.kind, func.count(), func.sum(Usage.approx_tokens)) \
-        .filter(or_(Usage.user_id == user.id, Usage.user_id.is_(None)), Usage.created_at >= today).group_by(Usage.provider, Usage.kind).all()
+        .filter(or_(Usage.user_id == user.id, Usage.user_id.is_(None)), Usage.ok.is_(True), Usage.created_at >= today).group_by(Usage.provider, Usage.kind).all()
     cloud_today = sum(c for prov, kind, c, _ in rows if prov == "cloud")
     return {"today": [{"provider": p, "kind": k, "requests": c, "approx_tokens": t or 0} for p, k, c, t in rows],
             "gemini": {"configured": bool(gw.GEMINI_API_KEY), "model": gw.CLOUD_MODEL,

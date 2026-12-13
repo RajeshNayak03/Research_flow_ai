@@ -34,6 +34,7 @@ export const login = (email: string, password: string) =>
   req<User>("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) });
 export const logout = () => req<void>("/auth/logout", { method: "POST" });
 export const getMe = () => req<User>("/me");
+export const deleteAccount = (password: string) => req<void>("/me/delete", { method: "POST", body: JSON.stringify({ password }) });
 
 // ---------- projects ----------
 interface ApiProject { id: string; name: string; description: string; created_at: string; allow_cloud_for_documents: boolean; document_count: number }
@@ -62,9 +63,9 @@ const STATUS: Record<string, DocStatus> = { queued: "uploaded", parsing: "parsin
 export interface OcrInfo { pages: number[]; mean_confidence: number; low_confidence_pages: number[] }
 export const LOW_OCR = 80;
 export type RealDoc = SourceDoc & { error: string; pageCount: number; source: DocSource | null; ocr: OcrInfo | null; ocrByPage: Record<number, number> };
-const PROVIDER: Record<string, string> = { openalex: "OpenAlex", crossref: "Crossref", arxiv: "arXiv", semantic_scholar: "Semantic Scholar", web: "Web search" };
+const PROVIDER: Record<string, string> = { openalex: "OpenAlex", crossref: "Crossref", arxiv: "arXiv", semantic_scholar: "Semantic Scholar", web: "Web search", url: "a link you added" };
 const sourceType = (s: DocSource): SourceDoc["sourceType"] =>
-  s.provider === "web" ? "Web" : s.is_preprint ? "Preprint" : s.peer_reviewed ? "Peer-reviewed" : "Report";
+  s.provider === "web" || s.provider === "url" ? "Web" : s.is_preprint ? "Preprint" : s.peer_reviewed ? "Peer-reviewed" : "Report";
 const toDoc = (d: ApiDoc): RealDoc => {
   const s = d.source;
   return {
@@ -102,6 +103,11 @@ export const uploadDocument = async (projectId: string, file: File) => {
   const form = new FormData();
   form.append("file", file);
   const d = await req<ApiDoc & { duplicate: boolean }>(`/projects/${projectId}/documents/upload`, { method: "POST", body: form });
+  return { doc: toDoc(d), duplicate: d.duplicate };
+};
+/** Fetch a public web page or PDF by URL into the project; indexed like an upload. */
+export const addDocumentUrl = async (projectId: string, url: string) => {
+  const d = await req<ApiDoc & { duplicate: boolean }>(`/projects/${projectId}/documents/url`, { method: "POST", body: JSON.stringify({ url }) });
   return { doc: toDoc(d), duplicate: d.duplicate };
 };
 export const deleteDocument = (id: string) => req<void>(`/documents/${id}`, { method: "DELETE" });

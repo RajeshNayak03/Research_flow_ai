@@ -14,9 +14,11 @@ OpenAPI: `GET /openapi.json`, interactive docs at `/docs`.
 | Method | Path | Body | Result |
 |---|---|---|---|
 | POST | /auth/register | `{email, password (10–128), name?}` | 201 user, sets cookie; 409 if email exists |
-| POST | /auth/login | `{email, password}` | 200 user, sets cookie; 401 wrong email/password |
+| POST | /auth/login | `{email, password}` | 200 user, sets cookie; 401 wrong email/password; 429 after 5 wrong passwords for that email from one address within 15 minutes |
 | POST | /auth/logout | — | 204 |
 | GET | /me | — | user `{id, email, name, created_at}` |
+| GET | /me/export | — | JSON download: `{user, exported_at, projects: [project + {review, criteria, documents, messages, research_runs, datasets}]}` (no file contents) |
+| POST | /me/delete | `{password}` | 204: deletes the account, its projects, files, vectors, runs, datasets and usage, and signs out; 403 wrong password |
 
 ## Projects
 | Method | Path | Notes |
@@ -31,6 +33,7 @@ Project: `{id, name, description, created_at, allow_cloud_for_documents (default
 | Method | Path | Notes |
 |---|---|---|
 | POST | /projects/{pid}/documents/upload | multipart `file`; PDF/DOCX/TXT checked by magic bytes; ≤ 25 MB; 202 document + `duplicate` flag (same SHA-256 in the project returns the existing one) |
+| POST | /projects/{pid}/documents/url | `{url}`: fetches a public web page or PDF (http(s) only; every redirect re-checked; private, loopback and link-local addresses refused; ≤ 25 MB). A page becomes text without scripts, styles or navigation; `source: {url, provider: "url", retrieved_at}`. 202 document + `duplicate`; 422 refused address, page with almost no text, or fetch error; 415 neither HTML, plain text nor PDF; 502 the site failed |
 | GET | /projects/{pid}/documents | `{items: [document]}` |
 | GET/DELETE | /documents/{did} | DELETE removes original file, chunks and vectors |
 | GET | /documents/{did}/pages/{n} | `{document_id, page, pages, ocr_confidence, chunks: [{chunk_id, text}]}` (`ocr_confidence` 0-100 when the page was a scanned image read with OCR, else null): the page's full text (one entry) for the evidence viewer |
@@ -91,7 +94,7 @@ that gave no sub-questions, or a run interrupted by a restart (a running run goe
 `GET /projects/{pid}/messages` → saved conversation `{items: [{id, role, mode, content, citations, model, provider, fallback, created_at}]}`.
 
 ## Usage and health
-- `GET /usage` → `{today: [{provider, kind, requests, approx_tokens}], gemini: {configured, model, requests_today, daily_limit}, local: {model, embed_model}}`
+- `GET /usage` (successful model calls only) → `{today: [{provider, kind, requests, approx_tokens}], gemini: {configured, model, requests_today, daily_limit}, local: {model, embed_model}}`
 - `GET /health/live` → `{status: "ok"}`
 
 ## Model routing (D-30, D-32)

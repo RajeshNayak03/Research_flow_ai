@@ -12,7 +12,7 @@ export const MODES: ModeDef[] = [
   { id: "comparative", label: "Comparative", blurb: "Compares technologies, products, studies or viewpoints side by side, with a checked comparison table.", needsPlan: true, backendPhase: "Live" },
   { id: "factcheck", label: "Fact check", blurb: "Labels a claim supported, contradicted, mixed or insufficient, with the passages for and against.", needsPlan: false, backendPhase: "Live" },
   { id: "technical", label: "Technical", blurb: "Documentation, code and algorithms. Upload source files; answers keep exact names and versions.", needsPlan: true, backendPhase: "Live" },
-  { id: "data", label: "Data research", blurb: "Analyze datasets, statistics and charts.", needsPlan: true, backendPhase: "Phase 3B" },
+  { id: "data", label: "Data research", blurb: "Opens Data analysis: upload a CSV, Excel or JSON file; statistics, tests and charts are computed on the server.", needsPlan: false, backendPhase: "Live" },
 ];
 
 export const modeById = (id: ModeId) => MODES.find((m) => m.id === id) ?? MODES[0];

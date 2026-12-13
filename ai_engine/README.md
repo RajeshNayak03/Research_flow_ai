@@ -42,7 +42,24 @@ ai_engine.run_research("proj1", "Compare the methods and their limitations", on_
 5. **Research agent** (`agents/research.py`, LangGraph supervisor): plan sub-questions → one subtask per query (discover papers/web, then retrieve), run `RF_SUBTASK_CONCURRENCY` (2) at a time → synthesize → verify every claim (numbers checked deterministically, then one batched LLM judgement) → if claims are weak and loops remain, write new queries and retrieve again (max 2 loops by default) → report keeps verified claims and lists the removed ones as limitations. Every finished step is checkpointed (SQLite), so `run_research(run_id=..., resume=True)` continues an interrupted run. Each run has a time, model-call and search budget (`agents/budget.py`); when one runs out the report is built from the last checkpoint and marked partial.
 6. **Evaluation** (`evaluation/`): `python -m ai_engine.evaluation.run_eval [--llm] [--out file.json]` compares BM25, dense, hybrid and hybrid+rerank on Recall@k, MRR, Precision@k, NDCG@k and per-query latency over `benchmark.jsonl` (152 questions, 26 of them with no answer in the notes). With `--llm` it also answers each question from each method's passages and scores faithfulness and abstention accuracy (abstaining is right exactly when the answer isn't in the notes). The reranker threshold's own abstention is reported as `no_answer_filtered` and `answerable_filtered`. Results below are from the earlier 66-question run (`dataset.jsonl`, the first 66 questions of the benchmark, which the CI gate still uses).
 
-## Evaluation results (measured 2026-12-11)
+## Evaluation results
+
+### 152-question benchmark, retrieval (measured 2026-12-13)
+
+`benchmark.jsonl` on the owner's laptop (RTX 3050 6 GB), k = 5: 126 answerable questions and 26 whose answer is not in the notes. Recall, MRR and NDCG are over the answerable questions.
+
+| Method | Recall@5 | MRR | NDCG@5 | Latency per query (GPU) |
+|---|---|---|---|---|
+| Keyword (BM25) | 0.937 | 0.869 | 0.870 | 0.5 ms |
+| Vector (BGE-M3) | 0.956 | 0.890 | 0.897 | 51 ms |
+| Hybrid (RRF, k=60) | 0.940 | 0.921 | 0.914 | 56 ms |
+| Hybrid + reranker | **0.980** | **0.972** | **0.962** | 582 ms |
+
+- The ranking matches the 66-question run: fusion beats either method alone on MRR, and the reranker adds the most.
+- The reranker's relevance threshold filtered out 88.5% of the no-answer questions before any model saw them, but it also filtered out 4% of the answerable ones. That is the trade-off of the threshold in `config.py`.
+- Answer faithfulness and abstention accuracy on this set come from the `--llm` run, below when it is recorded.
+
+### 66-question run (measured 2026-12-11)
 
 Measured on the owner's laptop (RTX 3050 6 GB) with the code on `main` plus this evaluation. Summaries are in [`evaluation/results/`](ai_engine/evaluation/results/), and a run writes every per-question row with `--out`.
 
@@ -60,7 +77,7 @@ Measured on the owner's laptop (RTX 3050 6 GB) with the code on `main` plus this
 - **Models:** answers and judgements used the gateway's normal routing. Gemini Flash-Lite answered about a third of the questions (21 to 24 per method), and local Qwen 2.5 7B answered the rest after the Gemini free tier returned rate limits. The same models acted as judge, and a judge model is fallible (workflow §16).
 - **Latency** is retrieval only, measured per query after a warm-up, from the GPU retrieval pass. In the faithfulness pass, BGE ran on the CPU so Qwen had the GPU: there, p50 was 129 ms for dense and 4.5 s for hybrid + reranker. Latency also varied between GPU runs (an earlier run measured 94 ms for dense), so treat it as an order of magnitude.
 
-**Limits, stated plainly:** one person wrote both the notes and the questions, so this is a regression benchmark, not the human-validated 100–300 question benchmark the workflow asks for (§16, D-26). Recall is near its ceiling for three methods, so MRR is the more informative column. The benchmark now adds 60 answerable and 26 no-answer questions with NDCG@k, Precision@k and abstention accuracy (same author, so the same caveat applies), but it has not been run with the real models yet. There are still no multilingual or adversarial questions and no citation precision. The next step is a public set such as SciFact or QASPER (D-26) through `--corpus/--dataset`.
+**Limits, stated plainly:** one person wrote both the notes and the questions, so this is a regression benchmark, not the human-validated 100–300 question benchmark the workflow asks for (§16, D-26). Recall is near its ceiling for three methods, so MRR is the more informative column. The benchmark now adds 60 answerable and 26 no-answer questions with NDCG@k, Precision@k and abstention accuracy (same author, so the same caveat applies); its retrieval results are above. There are still no multilingual or adversarial questions and no citation precision. The next step is a public set such as SciFact or QASPER (D-26) through `--corpus/--dataset`.
 
 ## Tests
 

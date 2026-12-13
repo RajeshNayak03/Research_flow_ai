@@ -93,6 +93,7 @@ def test_quick_without_documents_uses_gemini_then_falls_back(client, fake):
     fake.lite.fail.add(gw_config.CLOUD_MODEL)
     done = dict(events(client.post("/api/v1/chat", json={"project_id": pid, "message": "What is RAG?"}).text))["job.completed"]
     assert done["provider"] == "local" and done["fallback"] is True
+    assert client.get("/api/v1/usage").json()["gemini"]["requests_today"] == 1  # the failed Gemini call isn't counted
 
 
 def test_all_models_down_reports_failure(client, fake):
@@ -534,3 +535,68 @@ def test_scanned_pdf_is_ocrd_and_low_confidence_is_flagged(client, monkeypatch):
     assert client.get(f"/api/v1/documents/{did}/pages/1").json()["ocr_confidence"] == 62.0
     r = client.post("/api/v1/chat", json={"project_id": pid, "message": ASK, "mode": "document"})
     assert dict(events(r.text))["job.completed"]["citations"][0]["ocr_confidence"] == 62.0
+
+
+def test_login_locks_after_five_wrong_passwords(client):
+    from app import main
+    main._failed_logins.clear()
+    signup(client)
+    client.post("/api/v1/auth/logout")
+    bad = {"email": "a@x.com", "password": "wrong-pass"}
+    assert [client.post("/api/v1/auth/login", json=bad).status_code for _ in range(6)] == [401] * 5 + [429]
+    assert client.post("/api/v1/auth/login", json={"email": "a@x.com", "password": "password123"}).status_code == 429
+    main._failed_logins.clear()
+    assert client.post("/api/v1/auth/login", json={"email": "a@x.com", "password": "password123"}).status_code == 200
+
+
+def test_add_url_indexes_web_page_and_pdf(client, monkeypatch):
+    from ai_engine import discovery
+    html = ("<html><head><title>Attention notes</title><script>alert(1)</script></head><body><nav>Home About</nav>"
+            "<p>" + "Transformers rely on self attention to model tokens. " * 8 + "</p></body></html>")
+    pages = {"https://ex.org/notes": (html.encode(), "text/html; charset=utf-8"), "https://ex.org/a/paper.pdf": (PDF, "application/pdf"),
+             "https://ex.org/empty": (b"<p>Sign in</p>", "text/html")}
+    monkeypatch.setattr(discovery, "fetch", lambda url, max_bytes=0: pages[url])
+    signup(client)
+    pid = project(client)
+    web = client.post(f"/api/v1/projects/{pid}/documents/url", json={"url": "https://ex.org/notes"}).json()
+    assert web["filename"] == "Attention notes" and web["source"]["url"] == "https://ex.org/notes"
+    pdf = client.post(f"/api/v1/projects/{pid}/documents/url", json={"url": "https://ex.org/a/paper.pdf"}).json()
+    assert pdf["filename"] == "paper.pdf"
+    docs = {d["id"]: d for d in client.get(f"/api/v1/projects/{pid}/documents").json()["items"]}
+    assert docs[web["id"]]["status"] == docs[pdf["id"]]["status"] == "ready"
+    assert client.post(f"/api/v1/projects/{pid}/documents/url", json={"url": "https://ex.org/notes"}).json()["duplicate"] is True
+    assert client.post(f"/api/v1/projects/{pid}/documents/url", json={"url": "https://ex.org/empty"}).status_code == 422
+
+
+def test_add_url_refuses_private_hosts(client):
+    signup(client)
+    pid = project(client)
+    r = client.post(f"/api/v1/projects/{pid}/documents/url", json={"url": "http://127.0.0.1:8000/api/v1/me"})
+    assert r.status_code == 422 and "public" in r.json()["detail"]
+
+
+def test_html_text_drops_scripts_and_navigation():
+    from ai_engine import discovery
+    title, text = discovery.html_text("<title> A  page </title><nav>Menu</nav><script>x()</script><h1>Head</h1><p>Body text</p>")
+    assert title == "A page" and text == "Head\nBody text"
+
+
+def test_account_export_and_delete_remove_everything(client):
+    from app import config, db as dbm
+    from app.db import Document, Project, User
+    signup(client)
+    pid = project(client)
+    did = upload(client, pid).json()["id"]
+    client.post(f"/api/v1/projects/{pid}/datasets", files={"file": ("d.csv", b"a,b\n1,2\n3,4\n")})
+    dump = client.get("/api/v1/me/export").json()
+    assert dump["user"]["email"] == "a@x.com"
+    assert [d["id"] for d in dump["projects"][0]["documents"]] == [did] and dump["projects"][0]["datasets"][0]["filename"] == "d.csv"
+    files = [f for f in (config.DATA_DIR / "uploads").iterdir()] + [f for f in (config.DATA_DIR / "datasets").iterdir()]
+    assert len(files) == 2
+    assert client.post("/api/v1/me/delete", json={"password": "wrong-pass"}).status_code == 403
+    assert client.post("/api/v1/me/delete", json={"password": "password123"}).status_code == 204
+    assert client.get("/api/v1/me").status_code == 401
+    assert not any(f.exists() for f in files)
+    with dbm.SessionLocal() as s:
+        assert s.query(User).count() == s.query(Project).count() == s.query(Document).count() == 0
+    assert client.post("/api/v1/auth/login", json={"email": "a@x.com", "password": "password123"}).status_code == 401

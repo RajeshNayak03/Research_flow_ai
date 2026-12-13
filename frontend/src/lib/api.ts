@@ -386,6 +386,10 @@ export const uploadDataset = (projectId: string, file: File) => {
   form.append("file", file);
   return req<Dataset>(`/projects/${projectId}/datasets`, { method: "POST", body: form });
 };
+export interface SqlResult { query: string; columns: string[]; rows: Cell[][]; truncated: boolean; error: string | null; tables: Record<string, string>; model: string | null }
+/** Read-only SQL over the project's datasets; with `question` instead of `query` the model writes the query. */
+export const runSql = (projectId: string, body: { query?: string; question?: string }) =>
+  req<SqlResult>(`/projects/${projectId}/sql`, { method: "POST", body: JSON.stringify(body) });
 export const deleteDataset = (id: string) => req<void>(`/datasets/${id}`, { method: "DELETE" });
 export const analyseDataset = (id: string) => req<DatasetAnalysis>(`/datasets/${id}/analysis`);
 export const datasetTrend = (id: string, date: string, value: string) =>

@@ -190,7 +190,7 @@ function Composer() {
               <div className="flex flex-col gap-1 text-sm">
                 <label className="flex min-h-10 items-center gap-3 rounded-lg px-2 hover:bg-surface-2">
                   <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={papers || mode === "academic"} disabled={mode === "academic"} onChange={(e) => setPapers(e.target.checked)} />
-                  Papers: OpenAlex, arXiv, Crossref, Semantic Scholar <span className="text-muted">(open-access full text when available, otherwise abstracts)</span></label>
+                  Papers: OpenAlex, arXiv, Crossref, Semantic Scholar, PubMed <span className="text-muted">(open-access full text when available, otherwise abstracts)</span></label>
                 {mode !== "academic" && (
                   <label className="flex min-h-10 items-center gap-3 rounded-lg px-2 hover:bg-surface-2">
                     <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={web} onChange={(e) => setWeb(e.target.checked)} />

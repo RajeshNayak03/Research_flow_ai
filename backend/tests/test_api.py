@@ -323,12 +323,12 @@ def test_academic_research_needs_no_uploads_and_cites_fetched_papers(client, fak
     pid = project(client)
     run = client.post("/api/v1/research", json={"project_id": pid, "question": ASK, "mode": "academic",
                                                 "filters": {"year_from": 2015}}).json()
-    assert run["options"]["providers"] == ["openalex", "crossref", "arxiv", "semantic_scholar"]
+    assert run["options"]["providers"] == ["openalex", "crossref", "arxiv", "semantic_scholar", "pubmed"]
     wait_status(client, run["id"], "awaiting_approval")
     client.post(f"/api/v1/research/{run['id']}/approve", json={"subquestions": []})
     done = wait_status(client, run["id"], "completed", "failed")
     assert done["status"] == "completed", done["error"]
-    assert calls[0] == {"query": ASK, "providers": ["openalex", "crossref", "arxiv", "semantic_scholar"]}
+    assert calls[0] == {"query": ASK, "providers": ["openalex", "crossref", "arxiv", "semantic_scholar", "pubmed"]}
 
     docs = client.get(f"/api/v1/projects/{pid}/documents").json()["items"]
     assert [d["filename"] for d in docs] == ["Self attention in transformers explained"]  # 2009 preprint filtered out
@@ -534,3 +534,19 @@ def test_scanned_pdf_is_ocrd_and_low_confidence_is_flagged(client, monkeypatch):
     assert client.get(f"/api/v1/documents/{did}/pages/1").json()["ocr_confidence"] == 62.0
     r = client.post("/api/v1/chat", json={"project_id": pid, "message": ASK, "mode": "document"})
     assert dict(events(r.text))["job.completed"]["citations"][0]["ocr_confidence"] == 62.0
+
+
+def test_year_filters_limit_the_projects_own_sources(client):
+    from app import db as dbm, main
+    from app.db import Document
+    signup(client)
+    pid = project(client)
+    uid = client.get("/api/v1/me").json()["id"]
+    with dbm.SessionLocal() as s:
+        docs = [Document(project_id=pid, user_id=uid, filename=n, kind="paper", size=1, sha256=n, source=src)
+                for n, src in [("old", {"year": 2009}), ("new", {"year": 2021}), ("upload", None)]]
+        s.add_all(docs); s.commit()
+        ids = {d.filename: d.id for d in docs}
+    assert main._in_years(pid, None, {}) is None
+    assert sorted(main._in_years(pid, None, {"year_from": 2015})) == sorted([ids["new"], ids["upload"]])
+    assert main._in_years(pid, [ids["old"], ids["new"]], {"year_to": 2010}) == [ids["old"]]

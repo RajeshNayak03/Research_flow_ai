@@ -15,6 +15,9 @@ CANDIDATES = int(os.getenv("RF_CANDIDATES", "50"))
 RERANK_TOP = int(os.getenv("RF_RERANK_TOP", "20"))
 FINAL_K = int(os.getenv("RF_FINAL_K", "8"))
 RRF_K = int(os.getenv("RF_RRF_K", "60"))
+# HyDE: also search with a short passage the model imagines would answer the question (retrieval aid only:
+# it is never shown or cited). Off by default until the benchmark shows it helps (method "hyde+rerank").
+HYDE = os.getenv("RF_HYDE", "0") == "1"
 # Reranker logit below which a passage is treated as irrelevant (bge-reranker outputs raw logits).
 MIN_RERANK_SCORE = float(os.getenv("RF_MIN_RERANK_SCORE", "-2.0"))
 

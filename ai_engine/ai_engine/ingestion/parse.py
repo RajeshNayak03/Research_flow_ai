@@ -95,62 +95,150 @@ def _layout_text(page) -> str:
     return "\n\n".join(b[4] for b in _reading_order(blocks, page.rect.width))
 
 
-_CAPTION = re.compile(r"^\s*(fig(?:ure)?\.?|table)\s*(\d+)", re.I)
+_CAPTION = re.compile(r"^\s*(fig(?:ure)?\.?|table)\s*(\d+)\s*[:.|]", re.I)  # "Figure 2:", not "Figure 2 shows"
 _EQ_NUM = re.compile(r"\((\d{1,3}[a-z]?)\)\s*$")
 _MATH = set("=+−-×·∑∏∫√≤≥≈≠∈∀∂∇^_/()[]{}|αβγδεθλμσφψωΣΠΩ")
-MIN_FIGURE_SHARE = 0.02  # a figure must cover at least this share of the page, to skip logos and rules
+MIN_FIGURE_SHARE = 0.02  # an uncaptioned figure must cover at least this share of the page, to skip logos and rules
+
+
+def _lines(page) -> list[dict]:
+    """Text lines with their words, so prose (long lines of closely spaced words) can be told from figure labels
+    and table rows."""
+    lines: dict[tuple, dict] = {}
+    for x0, y0, x1, y1, w, b, ln, _ in page.get_text("words"):
+        d = lines.setdefault((b, ln), {"words": [], "block": b})
+        d["words"].append((x0, y0, x1, y1, w))
+    out = []
+    for d in lines.values():
+        ws = sorted(d["words"])
+        h = max(w[3] - w[1] for w in ws)
+        gap = max((b[0] - a[2] for a, b in zip(ws, ws[1:])), default=0)
+        out.append({"bbox": (min(w[0] for w in ws), min(w[1] for w in ws), max(w[2] for w in ws), max(w[3] for w in ws)),
+                    "text": " ".join(w[4] for w in ws), "block": d["block"], "dense": len(ws) >= 5 and gap < 1.5 * h})
+    return sorted(out, key=lambda d: (d["bbox"][1], d["bbox"][0]))
 
 
 def _regions(page) -> list[dict]:
-    """Figures (images and vector drawings), tables and numbered equations, each with its caption when one is next
-    to it. Best effort: a region that isn't found still has its text in the page, so nothing is lost."""
+    """Figures, tables and numbered equations. Detection starts from the "Figure n:" / "Table n:" captions: a
+    figure is what lies between its caption and the nearest prose above it (or below, when nothing is above), a
+    table the same but below first, both within the caption's column. Graphics no caption claims become unlabelled
+    figures. Best effort: a region that isn't found still has its text in the page, so nothing is lost."""
     import pymupdf as fitz
 
-    area = page.rect.width * page.rect.height
-    blocks = _blocks(page)
-    captions = [(b, m) for b in blocks if (m := _CAPTION.match(b[4]))]
+    W, H = page.rect.width, page.rect.height
+    lines = [ln for ln in _lines(page) if not ln["text"].strip().isdigit()]  # drop page numbers
+    mid = W / 2
+    dense = [ln for ln in lines if ln["dense"]]
+    halves = [ln for ln in dense if ln["bbox"][2] < mid + 10 or ln["bbox"][0] > mid - 10]
+    two_col = len(dense) >= 6 and len(halves) >= 0.7 * len(dense)
+    xs = [ln["bbox"][0] for ln in dense] or [0]
+    xe = [ln["bbox"][2] for ln in dense] or [W]
+    full = (min(xs), max(max(xe), W - min(xs)))  # margins are symmetric even when one column is short
+
+    def column(x0, x1):
+        if not two_col or (x0 < mid - 10 and x1 > mid + 10):
+            return full
+        return (full[0], mid) if x1 <= mid + 10 else (mid, full[1])
+
+    def prose(ln):  # a line of running text: closely spaced words across most of its own column
+        col = column(ln["bbox"][0], ln["bbox"][2])
+        return (ln["dense"] and ln["bbox"][0] <= col[0] + 15  # starts at the margin (or a paragraph indent)
+                and ln["bbox"][2] - ln["bbox"][0] >= 0.6 * (col[1] - col[0]))
+
+    graphics = [fitz.Rect(b["bbox"]) for b in page.get_text("dict")["blocks"] if b["type"] == 1]
+    graphics += [fitz.Rect(d["rect"]) for d in page.get_drawings() if d["rect"].width < W * 0.98]
+    caps, seen = [], set()
+    for ln in lines:
+        if (m := _CAPTION.match(ln["text"])) and ln["block"] not in seen:
+            seen.add(ln["block"])
+            cap = [c for c in lines if c["block"] == ln["block"]]
+            box = fitz.Rect(*cap[0]["bbox"])
+            for c in cap[1:]:
+                box |= c["bbox"]
+            caps.append((m, box, " ".join(c["text"] for c in cap)))
+    cap_blocks = seen
+
+    def grow(box, col, up: bool):
+        """Text lines and graphics in the column from the caption to the nearest prose or other caption."""
+        inside = lambda r: r[0] >= col[0] - 6 and r[2] <= col[1] + 6
+        touches = lambda r: r[2] > col[0] and r[0] < col[1]  # prose in either column stops a full-width region
+        if up:
+            stops = [ln["bbox"][3] for ln in lines if touches(ln["bbox"]) and ln["bbox"][3] <= box.y0 + 1
+                     and (prose(ln) or ln["block"] in cap_blocks)]
+            lo, hi = max(stops, default=0), box.y0
+        else:
+            stops = [ln["bbox"][1] for ln in lines if touches(ln["bbox"]) and ln["bbox"][1] >= box.y1 - 1
+                     and (prose(ln) or ln["block"] in cap_blocks)]
+            lo, hi = box.y1, min(stops, default=H)
+        within = lambda r: inside(r) and r[1] >= lo - 1 and r[3] <= hi + 1
+        texts = [fitz.Rect(ln["bbox"]) for ln in lines if within(ln["bbox"]) and ln["block"] not in cap_blocks]
+        art = [g for g in graphics if within(g)]
+        return texts, art
+
+    def union(rects):  # by hand: PyMuPDF skips empty rects, and a table rule or an arrow is one
+        return fitz.Rect(min(r[0] for r in rects), min(r[1] for r in rects), max(r[2] for r in rects), max(r[3] for r in rects))
+
+    out, taken = [], []
+    for m, box, text in caps:
+        is_fig = m.group(1).lower().startswith("fig")
+        col = column(box.x0, box.x1)
+        found = None
+        for up in ((True, False) if is_fig else (False, True)):
+            texts, art = grow(box, col, up)
+            if art and is_fig:  # keep only the labels on or next to the drawing, not a heading above it
+                r = union(art)
+                texts = [t for t in texts if t.intersects(r + (-15, -15, 15, 15))]
+            if (is_fig and (art or len(texts) >= 3)) or (not is_fig and len(texts) >= 2):
+                found = union(texts + art)
+                break
+        if found is None:
+            continue
+        taken.append(found)
+        out.append({"kind": "figure" if is_fig else "table", "label": f"{'Figure' if is_fig else 'Table'} {m.group(2)}",
+                    "caption": " ".join(text.split())[:500], "bbox": [round(v, 1) for v in found]})
     try:
-        tables = [fitz.Rect(t.bbox) for t in page.find_tables().tables]
-    except Exception:
-        tables = []
-    boxes = [fitz.Rect(b["bbox"]) for b in page.get_text("dict")["blocks"] if b["type"] == 1]
-    try:
-        boxes += [r for r in page.cluster_drawings() if not any(r.intersects(t) for t in tables)]
+        loose = list(page.cluster_drawings())
     except Exception:  # older PyMuPDF: images only
-        pass
-    figures = []
-    for r in sorted(boxes, key=lambda r: -r.get_area()):
-        if r.get_area() >= MIN_FIGURE_SHARE * area and not any(r.intersects(f) for f in figures):
-            figures.append(r)
+        loose = []
+    loose += [g for g in graphics if g.get_area() >= MIN_FIGURE_SHARE * W * H]
+    for r in sorted(loose, key=lambda r: -r.get_area()):
+        if r.get_area() >= MIN_FIGURE_SHARE * W * H and not any(r.intersects(t) for t in taken):
+            taken.append(r)
+            out.append({"kind": "figure", "label": "", "caption": "", "bbox": [round(v, 1) for v in r]})
+    out += _equations(lines, column, prose)
+    return out
 
-    def caption(r, word: str) -> tuple[str, str]:
-        """Nearest "Figure n"/"Table n" block that overlaps the region horizontally, within 80 pt above or below."""
-        best = None
-        for b, m in captions:
-            if m.group(1).lower().startswith("fig") != (word == "Figure") or b[2] < r.x0 or b[0] > r.x1:
-                continue
-            gap = b[1] - r.y1 if b[1] >= r.y1 - 2 else r.y0 - b[3]
-            if -2 <= gap <= 80 and (best is None or gap < best[0]):
-                best = (gap, b, m)
-        if not best:
-            return "", ""
-        _, b, m = best
-        return f"{word} {m.group(2)}", " ".join(b[4].split())[:500]
 
-    out = []
-    for kind, word, rects in (("figure", "Figure", figures), ("table", "Table", tables)):
-        for r in rects:
-            label, cap = caption(r, word)
-            out.append({"kind": kind, "label": label, "caption": cap, "bbox": [round(v, 1) for v in r]})
-    for b in page.get_text("dict")["blocks"]:
-        for ln in b.get("lines", []):
-            text = "".join(s["text"] for s in ln["spans"]).strip()
-            m = _EQ_NUM.search(text)
-            body = text[:m.start()] if m else ""
-            if m and "=" in body and sum(c in _MATH for c in body) >= 3:
-                x0, y0, x1, y1 = ln["bbox"]
-                out.append({"kind": "equation", "label": f"Equation ({m.group(1)})", "caption": " ".join(body.split()),
-                            "bbox": [round(v, 1) for v in (x0, y0 - 4, x1, y1 + 4)]})
+def _equations(lines, column, prose) -> list[dict]:
+    """Numbered display equations: "(n)" at the end of a line of math, or alone on its line (as LaTeX sets it)
+    with the math to its left. Each line of display math (indented, not prose) goes to the nearest number."""
+    mid = lambda b: (b[1] + b[3]) / 2
+    nums = [ln for ln in lines if _EQ_NUM.fullmatch(ln["text"].strip())]
+    parts: dict[int, list] = {id(n): [] for n in nums}
+    for o in lines:
+        col = column(o["bbox"][0], o["bbox"][2])
+        near = [n for n in nums if n is not o and o["bbox"][2] <= n["bbox"][0] and abs(mid(o["bbox"]) - mid(n["bbox"])) < 14
+                and o["bbox"][0] > col[0] + 12 and column(*n["bbox"][::2]) == col]
+        if near and not prose(o):
+            parts[id(min(near, key=lambda n: abs(mid(o["bbox"]) - mid(n["bbox"]))))].append(o)
+    out, seen = [], set()
+    for ln in lines:
+        m = _EQ_NUM.search(ln["text"])
+        if not m:
+            continue
+        if m.start() > 0:  # number on the same line as the math
+            body, box = [ln["text"][:m.start()]], [ln["bbox"]]
+        else:
+            band = parts.get(id(ln), [])
+            body, box = [o["text"] for o in band], [o["bbox"] for o in band] + [ln["bbox"]]
+        math = " ".join(body)
+        n_math = sum(c in _MATH for c in math)
+        if not ("=" in math and n_math >= 2 or n_math >= 4) or m.group(1) in seen:
+            continue
+        seen.add(m.group(1))
+        bx = (min(b[0] for b in box), min(b[1] for b in box) - 4, max(b[2] for b in box), max(b[3] for b in box) + 4)
+        out.append({"kind": "equation", "label": f"Equation ({m.group(1)})", "caption": " ".join(math.split()),
+                    "bbox": [round(v, 1) for v in bx]})
     return out
 
 

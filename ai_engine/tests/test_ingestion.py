@@ -151,3 +151,44 @@ def test_pdf_figures_tables_and_equations_become_regions_with_captions(tmp_path)
     assert by["figure"]["bbox"] == [122.0, 72.0, 322.0, 272.0]  # the square image keeps its aspect ratio
     assert by["table"]["label"] == "Table 1"
     assert by["equation"]["label"] == "Equation (3)" and "softmax" in by["equation"]["caption"]
+
+
+def test_two_column_paper_regions_start_from_captions(tmp_path):
+    """LaTeX-style page: ruleless table with its caption above, a figure drawn as separate pieces, equation
+    numbers on their own line, and body text that mentions "Table 1 shows" (not a caption)."""
+    import pymupdf as fitz
+
+    doc = fitz.open()
+    page = doc.new_page()  # 612 x 792; columns 72-300 and 312-540
+    prose = "Retrieval systems rank passages and then write grounded answers with citations for each claim."
+    y = 80
+    for _ in range(8):
+        page.insert_text((72, y + 9), prose[:52], fontsize=9); y += 12
+    page.insert_text((72, y + 9), "Table 1 shows the scores of every method we tried.", fontsize=9)
+    for i, x in enumerate((90, 200)):  # a figure of two separate boxes, each with a label
+        page.draw_rect((x, 200, x + 80, 260), color=(0, 0, 0))
+        page.insert_text((x + 10, 235), ["Encoder", "Decoder"][i], fontsize=9)
+    page.insert_text((72, 280), "Figure 1: The encoder and the decoder.", fontsize=9)
+    y = 300
+    for _ in range(4):
+        page.insert_text((72, y + 9), prose[:52], fontsize=9); y += 12
+    page.insert_text((140, 375), "h = tanh(W x + b)", fontsize=9)
+    page.insert_text((285, 375), "(4)", fontsize=9)
+    page.insert_text((72, 395), "(2020)", fontsize=9)
+    y = 80
+    for _ in range(10):
+        page.insert_text((312, y + 9), prose[:52], fontsize=9); y += 12
+    page.insert_text((360, 215), "Table 1: Recall at ten.", fontsize=9)
+    for r, row in enumerate([["Method", "Recall"], ["BM25", "0.81"], ["Hybrid", "0.86"]]):
+        for c, cell in enumerate(row):
+            page.insert_text((360 + c * 90, 235 + r * 13), cell, fontsize=9)
+    y = 290
+    for _ in range(6):
+        page.insert_text((312, y + 9), prose[:52], fontsize=9); y += 12
+    doc.save(tmp_path / "paper.pdf")
+    by = {r["label"]: r for r in parse(tmp_path / "paper.pdf")[0].regions}
+    assert set(by) == {"Figure 1", "Table 1", "Equation (4)"}
+    fig, tab, eq = by["Figure 1"]["bbox"], by["Table 1"]["bbox"], by["Equation (4)"]["bbox"]
+    assert fig[0] <= 90 and fig[2] >= 280 and fig[1] <= 200 and fig[3] <= 262  # both boxes, not the caption
+    assert tab[0] <= 360 and tab[1] > 215 and tab[3] < 270 and by["Table 1"]["kind"] == "table"
+    assert "tanh" in by["Equation (4)"]["caption"] and eq[0] <= 140

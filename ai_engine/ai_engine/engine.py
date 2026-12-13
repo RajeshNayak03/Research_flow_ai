@@ -4,6 +4,7 @@ from typing import Callable, Iterator
 
 from . import config, routing
 from .agents import evidence as checks
+from .agents import budget as budgets
 from .agents.research import MAX_EVIDENCE, Cancelled, build_graph, propose_plan, report
 from .ingestion import IngestError, chunk_code, chunk_pages, parse
 from .ingestion.parse import CODE_EXT
@@ -12,7 +13,7 @@ from .rag.citations import label
 from .rag.rewrite import rewrite_query
 from .retrieval.hybrid import hybrid_search
 
-_store = _reranker = None
+_store = _reranker = _saver = None
 _init_lock = threading.Lock()
 
 
@@ -102,23 +103,64 @@ def route_question(question: str, has_documents: bool) -> dict:
     return routing.route(question, has_documents)
 
 
+def _checkpointer():
+    """One SQLite checkpoint store next to the index, shared by all runs (SqliteSaver locks internally)."""
+    global _saver
+    with _init_lock:
+        if _saver is None:
+            import sqlite3
+
+            from langgraph.checkpoint.sqlite import SqliteSaver
+
+            config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+            _saver = SqliteSaver(sqlite3.connect(config.DATA_DIR / "checkpoints.sqlite", check_same_thread=False))
+    return _saver
+
+
 def run_research(project_id: str, question: str, on_event: Callable[[dict], None] | None = None,
                  max_loops: int = 2, allow_cloud: bool = False, doc_ids: list[str] | None = None,
                  subquestions: list[str] | None = None, cancel=None,
-                 discover: Callable[[str], dict] | None = None, mode: str = "deep") -> dict:
-    """Deep research (mode deep | academic | comparative | technical): plan (or use the approved subquestions), retrieve per sub-question, synthesize,
-    verify claims, retry weak claims (bounded). cancel: a threading.Event; raises Cancelled once set.
+                 discover: Callable[[str], dict] | None = None, mode: str = "deep",
+                 run_id: str | None = None, resume: bool = False, budget: dict | None = None) -> dict:
+    """Deep research (mode deep | academic | comparative | technical) run by the supervisor graph in agents/research.py.
+
+    run_id: checkpoint thread. With it, every finished step is saved to DATA_DIR/checkpoints.sqlite, and
+    resume=True continues that thread from its last checkpoint (after a restart or a transient failure); without a
+    checkpoint to resume, the run starts from the beginning. Without run_id, checkpoints are kept in memory only.
+    budget: {max_seconds, max_model_calls, max_search_calls} overrides; when one runs out the result is a partial
+    report from the last checkpoint, never a fabricated success. cancel: a threading.Event; raises Cancelled once set.
     discover(query) -> {"doc_ids", "titles", "counts", "errors"}: optional source-discovery tool that ingests
     papers/web results for a query into this project before retrieval (see backend/app/discover.py)."""
+    import uuid
+
+    from langgraph.checkpoint.memory import InMemorySaver
+
     store, reranker = _engine()
     emit = on_event or (lambda e: None)
-    graph = build_graph(store, reranker, emit, cancel, discover)
-    # recursion_limit backs up max_loops: 6 nodes per loop plus slack.
-    state = graph.invoke({"project_id": project_id, "question": question, "doc_ids": doc_ids,
-                          "allow_cloud": allow_cloud, "max_loops": max_loops, "subquestions": subquestions,
-                          "mode": mode},
-                         {"recursion_limit": 7 * (max_loops + 2)})
-    result = report(state)
+    graph = build_graph(store, reranker, emit, cancel, discover).compile(
+        checkpointer=_checkpointer() if run_id else InMemorySaver())
+    # recursion_limit backs up max_loops: 5 supersteps per loop plus slack.
+    cfg = {"configurable": {"thread_id": run_id or str(uuid.uuid4())}, "recursion_limit": 7 * (max_loops + 2),
+           "max_concurrency": config.SUBTASK_CONCURRENCY}
+    b = budgets.Budget(**{k: v for k, v in (budget or {}).items() if v is not None})
+    token = budgets.current.set(b)
+    exhausted = None
+    try:
+        if resume and graph.get_state(cfg).next:
+            emit({"type": "status", "step": "resume", "message": f"Resuming from the last checkpoint ({', '.join(graph.get_state(cfg).next)})"})
+            graph.invoke(None, cfg)
+        else:
+            graph.invoke({"project_id": project_id, "question": question, "doc_ids": doc_ids, "allow_cloud": allow_cloud,
+                          "max_loops": max_loops, "subquestions": subquestions, "mode": mode}, cfg)
+    except budgets.BudgetExceeded as e:
+        exhausted = str(e)
+        emit({"type": "status", "step": "budget", "message": f"Stopped early: {exhausted}"})
+    finally:
+        budgets.current.reset(token)
+    state = graph.get_state(cfg).values
+    if not state.get("question"):  # stopped before the first step finished
+        state = {"question": question, "mode": mode}
+    result = report(state, exhausted) | {"budget": b.usage(), "budget_exhausted": exhausted}
     emit({"type": "done", "status": result["status"]})
     return result
 

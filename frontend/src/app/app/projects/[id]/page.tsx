@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileText, Plus, ScrollText } from "lucide-react";
 import { Badge, ButtonLink, Card, PageHeader, Skeleton, StateView } from "@/components/ui";
 import { DocStatus } from "@/components/DocStatus";
-import { getDocuments, getProject, getRuns, setAllowCloud } from "@/lib/api";
+import { RUN_FINISHED, getDocuments, getProject, getRuns, setAllowCloud } from "@/lib/api";
 import type { ModeId } from "@/lib/mock-data";
 import { modeById } from "@/lib/modes";
 import { useApp } from "@/lib/store";
@@ -25,7 +25,7 @@ export default function ProjectPage() {
   const docs = useQuery({ queryKey: ["documents", id], queryFn: () => getDocuments(id) });
   if (isLoading) return <Skeleton className="h-64" />;
   if (!project) return <StateView state="denied" action={<ButtonLink href="/app/projects" variant="secondary">All projects</ButtonLink>} />;
-  const reports = (runs.data ?? []).filter((r) => r.status === "completed");
+  const reports = (runs.data ?? []).filter((r) => RUN_FINISHED.includes(r.status));
 
   return (
     <div className="mx-auto max-w-6xl">

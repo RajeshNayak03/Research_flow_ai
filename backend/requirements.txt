@@ -17,6 +17,7 @@ pillow>=10.0
 qdrant-client>=1.12
 rank-bm25>=0.2.2
 langgraph>=0.2
+langgraph-checkpoint-sqlite>=2.0  # research run checkpoints (resume after a restart)
 numpy
 sentence-transformers>=3.0
 # tests

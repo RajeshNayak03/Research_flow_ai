@@ -132,7 +132,8 @@ def test_deep_research_waits_for_plan_approval_then_streams_verified_claims(clie
 
     ev = events(client.get(f"/api/v1/research/{run['id']}/events").text)  # replayed from the database
     progress = [d for e, d in ev if e == "research.progress"]
-    assert [d["query"] for d in progress if d["type"] == "search"][:3] == [ASK, "edited sub question", "added one"]
+    # the three queries run in parallel, so their order varies
+    assert sorted(d["query"] for d in progress if d["type"] == "search")[:3] == sorted([ASK, "edited sub question", "added one"])
     assert ev[-1][0] == "run.status" and ev[-1][1]["status"] == "completed"
     later = events(client.get(f"/api/v1/research/{run['id']}/events?after={len(progress)}").text)
     assert [e for e, _ in later] == ["run.status"]
@@ -169,25 +170,82 @@ def test_cancel_stops_research_and_plan_can_run_again(client, fake, monkeypatch)
     assert [r["id"] for r in client.get(f"/api/v1/projects/{pid}/research").json()["items"]] == [rid]
 
 
-def test_restart_sends_interrupted_run_back_to_plan_review(client, fake):
-    from app import db as dbm
-    from app.db import ResearchRun
+class _Died(BaseException):
+    """Stands in for the process dying: the worker's `except Exception` doesn't catch it, so the run stays active."""
+
+
+def test_restart_resumes_an_interrupted_run_from_its_checkpoint(client, fake, monkeypatch):
+    from ai_engine.agents import research
     from app.main import app, lifespan
-    import asyncio
+    import asyncio, threading
     signup(client)
     pid = project(client)
     upload(client, pid)
     rid = client.post("/api/v1/research", json={"project_id": pid, "question": ASK}).json()["id"]
     wait_status(client, rid, "awaiting_approval")
-    with dbm.SessionLocal() as s:
-        s.get(ResearchRun, rid).status = "running"; s.commit()
+    real, died = research.find_contradictions, threading.Event()
 
+    def die(*a, **k):
+        died.set()
+        raise _Died()
+    monkeypatch.setattr(research, "find_contradictions", die)
+    monkeypatch.setattr(threading, "excepthook", lambda args: None)  # keep the simulated crash out of the output
+    client.post(f"/api/v1/research/{rid}/approve", json={"subquestions": ["x"]})
+    assert died.wait(5)
+    import time; time.sleep(0.2)
+    assert client.get(f"/api/v1/research/{rid}").json()["status"] in ("running", "verifying")
+    answers = sum(c["purpose"] == "answer" for c in fake.model.calls)
+
+    monkeypatch.setattr(research, "find_contradictions", real)
     async def restart():
         async with lifespan(app):
             pass
     asyncio.run(restart())
-    r = client.get(f"/api/v1/research/{rid}").json()
-    assert r["status"] == "awaiting_approval" and "restart" in r["error"] and r["plan"]
+    done = wait_status(client, rid, "completed", "partial", "failed")
+    assert done["status"] == "completed", done["error"]
+    assert sum(c["purpose"] == "answer" for c in fake.model.calls) == answers  # resumed, not started over
+    msgs = [d.get("message", "") for e, d in events(client.get(f"/api/v1/research/{rid}/events").text) if e == "research.progress"]
+    assert any(m.startswith("Resuming from the last checkpoint") for m in msgs)
+
+
+def test_transient_failure_waits_then_resumes(client, fake, monkeypatch):
+    from ai_engine.agents import research
+    from app import main
+    signup(client)
+    pid = project(client)
+    upload(client, pid)
+    rid = client.post("/api/v1/research", json={"project_id": pid, "question": ASK}).json()["id"]
+    wait_status(client, rid, "awaiting_approval")
+    real, calls = research.find_contradictions, []
+
+    def flaky(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ConnectionError("Ollama restarted")
+        return real(*a, **k)
+    monkeypatch.setattr(research, "find_contradictions", flaky)
+    monkeypatch.setattr(main, "RETRY_DELAYS", (0.01,))
+    client.post(f"/api/v1/research/{rid}/approve", json={"subquestions": []})
+    done = wait_status(client, rid, "completed", "partial", "failed")
+    assert done["status"] == "completed", done["error"]
+    assert sum(c["purpose"] == "answer" for c in fake.model.calls) == 1  # the retry resumed after the answer
+    msgs = [d.get("message", "") for e, d in events(client.get(f"/api/v1/research/{rid}/events").text) if e == "research.progress"]
+    assert any("Retrying in" in m for m in msgs)
+
+
+def test_budget_runs_out_as_partial_and_can_be_exported(client, fake):
+    signup(client)
+    pid = project(client)
+    upload(client, pid)
+    assert client.post("/api/v1/research", json={"project_id": pid, "question": ASK, "budget": {"max_model_calls": 1}}).status_code == 422
+    rid = client.post("/api/v1/research", json={"project_id": pid, "question": ASK, "budget": {"max_model_calls": 5}}).json()["id"]
+    wait_status(client, rid, "awaiting_approval")
+    fake.model.verdict = "unsupported"  # weak claims keep the agent looping: answer, verify, refine, answer, ...
+    client.post(f"/api/v1/research/{rid}/approve", json={"subquestions": []})
+    done = wait_status(client, rid, "completed", "partial", "failed")
+    assert done["status"] == "partial", done["error"]
+    assert "5 model calls" in done["result"]["budget_exhausted"] and done["result"]["limitations"][0].startswith("Stopped early")
+    assert client.get(f"/api/v1/research/{rid}/export?format=md").status_code == 200
 
 
 def test_users_cannot_see_each_others_data(client):

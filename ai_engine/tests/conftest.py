@@ -42,6 +42,7 @@ class ScriptedLLM:
         self.contradictions = []  # what the contradiction finder returns
         self.relation = "supports"  # fact-check label for every passage
         self.extraction = {}  # paper extraction reply
+        self.standalone = None  # follow-up rewrite reply; None = no usable answer
         self.route = None  # routing reply: {"mode": ..., "reason": ...}; None = no usable answer
 
     def __call__(self, messages, *, purpose, json_mode=False, private=False, allow_cloud=False):
@@ -52,6 +53,9 @@ class ScriptedLLM:
             return json.dumps(self.route) if self.route else "not json", meta
         if purpose == "plan":
             return json.dumps({"subquestions": ["sub question one"]}), meta
+        if purpose == "rewrite" and "standalone question" in prompt:
+            self.calls[-1]["prompt"] = prompt
+            return (json.dumps({"question": self.standalone}) if self.standalone else "not json"), meta
         if purpose == "rewrite":
             return json.dumps({"queries": ["alternate phrasing"]}), meta
         if purpose == "verify" and '"contradictions"' in prompt:

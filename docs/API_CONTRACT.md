@@ -65,6 +65,9 @@ Runs are saved in the `research_runs` table, so they survive a reload, another b
 
 | Method | Path | Result |
 |---|---|---|
+| GET | /projects/{pid}/memory | `{items: [{id, role, content, created_at}], limit}`: the last messages (6) used to turn a follow-up into a standalone question. `/chat` then emits `query.rewritten {question}` and `job.completed.standalone`. The rewrite goes to the local model, because earlier answers quote documents |
+| DELETE | /projects/{pid}/memory | Forget all turns so far (the messages stay in `/messages`) → 204 |
+| DELETE | /projects/{pid}/memory/{mid} | Forget one message → 204 |
 | POST | /route | `{project_id, question}` → `{mode: quick\|document\|deep\|academic\|comparative\|technical\|fact_check\|data, reason, objective, entities, timeframe, assumptions, by: model\|rules}`. Only the question is sent to the light model; keyword rules decide if it can't. `document` is never returned for a project without ready documents. The client shows it and the user may override it |
 | POST | /research | `{project_id, question (8-4000 chars), document_ids?, mode?: deep\|academic\|comparative\|technical\|fact_check, providers?, filters?, routing?}` (`routing` = the `/route` answer the user accepted or overrode, saved in `options.routing`) → 201 run in `planning`; the agent proposes sub-questions in the background. 409 if the project has no documents |
 | GET | /projects/{pid}/research | `{items: [run]}`, newest first |

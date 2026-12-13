@@ -10,7 +10,7 @@ from .ingestion import IngestError, chunk_code, chunk_pages, parse
 from .ingestion.parse import CODE_EXT
 from .rag.answer import generate, relevant
 from .rag.citations import label
-from .rag.rewrite import rewrite_query
+from .rag.rewrite import rewrite_query, standalone
 from .retrieval.hybrid import hybrid_search
 
 _store = _reranker = _saver = None
@@ -78,9 +78,14 @@ def answer(project_id: str, question: str, allow_cloud: bool = False,
 
 
 def answer_stream(project_id: str, question: str, allow_cloud: bool = False,
-                  doc_ids: list[str] | None = None) -> Iterator[dict]:
-    """Event generator for SSE: evidence, model, delta, done."""
+                  doc_ids: list[str] | None = None, history: list[dict] | None = None) -> Iterator[dict]:
+    """Event generator for SSE: standalone, evidence, model, delta, done. history: earlier turns of this project's
+    conversation; a follow-up is first rewritten into a standalone question, which is what gets searched and answered."""
     store, reranker = _engine()
+    asked = question
+    question = standalone(question, history or [], allow_cloud)
+    if question != asked:
+        yield {"type": "standalone", "question": question}
     evidence = label(relevant(hybrid_search(store, reranker, project_id, rewrite_query(question),
                                             doc_ids=doc_ids)))
     yield {"type": "evidence", "items": [_public(e) for e in evidence]}
@@ -90,7 +95,7 @@ def answer_stream(project_id: str, question: str, allow_cloud: bool = False,
     # ever reaches the screen. Token streaming would need checking markers as they arrive.
     if result["answer"]:
         yield {"type": "delta", "text": result["answer"]}
-    yield {"type": "done", **result}
+    yield {"type": "done", **result, "standalone": question if question != asked else None}
 
 
 def plan_research(question: str, mode: str = "deep") -> list[str]:

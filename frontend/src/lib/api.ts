@@ -56,9 +56,12 @@ export interface DocSource {
   provider: string; url: string | null; doi: string | null; authors: string[]; year: number | null; venue: string | null;
   is_preprint: boolean; peer_reviewed: boolean | null; license: string | null; full_text: boolean; query: string; retrieved_at: string;
 }
-interface ApiDoc { id: string; project_id: string; filename: string; kind: "pdf" | "docx" | "txt" | "paper" | "web"; size: number; status: string; error: string; pages: number; source: DocSource | null; created_at: string }
+interface ApiDoc { id: string; project_id: string; filename: string; kind: "pdf" | "docx" | "txt" | "paper" | "web"; size: number; status: string; error: string; pages: number; source: DocSource | null; ocr: OcrInfo | null; created_at: string }
 const STATUS: Record<string, DocStatus> = { queued: "uploaded", parsing: "parsing", embedding: "indexing", ready: "ready", failed: "failed" };
-export type RealDoc = SourceDoc & { error: string; pageCount: number; source: DocSource | null };
+/** Scanned pages read with OCR; mean word confidence 0-100. Pages under LOW_OCR are worth checking against the original. */
+export interface OcrInfo { pages: number[]; mean_confidence: number; low_confidence_pages: number[] }
+export const LOW_OCR = 80;
+export type RealDoc = SourceDoc & { error: string; pageCount: number; source: DocSource | null; ocr: OcrInfo | null; ocrByPage: Record<number, number> };
 const PROVIDER: Record<string, string> = { openalex: "OpenAlex", crossref: "Crossref", arxiv: "arXiv", semantic_scholar: "Semantic Scholar", web: "Web search" };
 const sourceType = (s: DocSource): SourceDoc["sourceType"] =>
   s.provider === "web" ? "Web" : s.is_preprint ? "Preprint" : s.peer_reviewed ? "Peer-reviewed" : "Report";
@@ -69,7 +72,7 @@ const toDoc = (d: ApiDoc): RealDoc => {
     venue: s ? [s.venue, `via ${PROVIDER[s.provider] ?? s.provider}`, s.full_text ? "full text" : "abstract only"].filter(Boolean).join(" · ") : "Uploaded document",
     doi: s?.doi ?? undefined, url: s?.url ?? undefined,
     kind: d.kind, sourceType: s ? sourceType(s) : "Upload", status: STATUS[d.status] ?? "uploaded",
-    sizeKb: Math.round(d.size / 1024), addedAt: d.created_at.slice(0, 10), pages: [], error: d.error, pageCount: d.pages, source: s,
+    sizeKb: Math.round(d.size / 1024), addedAt: d.created_at.slice(0, 10), pages: [], error: d.error, pageCount: d.pages, source: s, ocr: d.ocr ?? null, ocrByPage: {},
   };
 };
 
@@ -87,7 +90,8 @@ export async function getDocument(id: string): Promise<RealDoc | null> {
   const doc = toDoc(d);
   if (d.status !== "ready") return doc;
   const pages = await Promise.all(Array.from({ length: d.pages }, (_, i) =>
-    req<{ page: number; chunks: { chunk_id: string; text: string }[] }>(`/documents/${id}/pages/${i + 1}`).catch(() => null)));
+    req<{ page: number; ocr_confidence: number | null; chunks: { chunk_id: string; text: string }[] }>(`/documents/${id}/pages/${i + 1}`).catch(() => null)));
+  for (const p of pages) if (p && p.ocr_confidence != null) doc.ocrByPage[p.page] = p.ocr_confidence;
   doc.pages = pages.filter((p) => p !== null).map((p) => ({
     n: p.page, passages: p.chunks.map((c) => ({ id: c.chunk_id, text: c.text, section: `Page ${p.page}` })),
   }));
@@ -106,6 +110,8 @@ export const deleteDocument = (id: string) => req<void>(`/documents/${id}`, { me
 export interface Citation {
   n: number; evidence_id: string; document_id: string; filename: string; page: number; passage: string;
   char_start: number | null; char_end: number | null;
+  /** Set when the passage was read from a scanned page with OCR: mean word confidence 0-100. */
+  ocr_confidence?: number | null;
 }
 export type Verdict = "supported" | "partial" | "contradicted" | "unsupported" | "unverified";
 export type Stance = "supports" | "contradicts" | "neutral";
@@ -120,10 +126,18 @@ export interface ChatResult {
   /** answered | uncited (no valid citation, so not grounded) | insufficient_evidence | general | completed | partial */
   status: string; claims: Claim[]; limitations: string[];
   contradictions?: Contradiction[];
+  /** Quick/document answers to a follow-up: the standalone question that was actually searched. */
+  standalone?: string | null;
+  /** Research runs: what the run used, and why it stopped early if the budget ran out. */
+  budget?: RunBudget & { seconds: number; model_calls: number; search_calls: number };
+  budget_exhausted?: string | null;
+  /** Comparative runs: items x dimensions; every cell cites passages and passed claim verification. */
+  comparison?: { items: string[]; dimensions: string[]; cells: { item: string; dimension: string; text: string; verdict: Verdict; citations: number[] }[] } | null;
   /** Fact-check runs only. */
   verdict?: FactVerdict; evidence?: FactEvidence[];
 }
 export type ChatEvent =
+  | { event: "query.rewritten"; data: { question: string } }
   | { event: "retrieval.completed"; data: { passages: Citation[] } }
   | { event: "model.selected"; data: { provider: string; model: string; fallback: boolean; fallback_reason: string } }
   | { event: "report.delta"; data: { text: string } }
@@ -166,7 +180,9 @@ export function parseSse(block: string): ChatEvent | null {
 }
 
 // ---------- deep research runs (plan approval, cancel, resume; saved on the server) ----------
-export type RunStatus = "planning" | "awaiting_approval" | "running" | "completed" | "failed" | "cancelled";
+/** Workflow §8 states. partial: finished with unresolved evidence or a used-up budget; its report is still readable. */
+export type RunStatus = "planning" | "awaiting_approval" | "queued" | "running" | "retry_wait" | "verifying" | "completed" | "partial" | "failed" | "cancelled";
+export const RUN_FINISHED: RunStatus[] = ["completed", "partial"];
 export const ACADEMIC_PROVIDERS = ["openalex", "crossref", "arxiv", "semantic_scholar"] as const;
 export type Provider = (typeof ACADEMIC_PROVIDERS)[number] | "web";
 export interface SourceFilters {
@@ -178,7 +194,17 @@ export function parseDomains(text: string): string[] | null {
   return out.every((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)) ? out : null;
 }
 
-export interface RunOptions { mode?: "deep" | "academic" | "fact_check"; providers?: Provider[]; filters?: SourceFilters }
+export type RunMode = "deep" | "academic" | "comparative" | "technical" | "fact_check";
+/** Automatic mode choice (workflow §4): what the router picked, why, and what it assumed. */
+export interface RouteResult {
+  mode: "quick" | "document" | RunMode | "data"; reason: string; objective: string; entities: string[]; timeframe: string;
+  assumptions: string[]; by: "model" | "rules";
+}
+export const routeQuestion = (project_id: string, question: string) =>
+  req<RouteResult>("/route", { method: "POST", body: JSON.stringify({ project_id, question }) });
+/** Per-run limits; the server caps them (60-3600 s, 5-200 model calls, 0-60 searches). */
+export interface RunBudget { max_seconds: number; max_model_calls: number; max_search_calls: number }
+export interface RunOptions { mode?: RunMode; providers?: Provider[]; filters?: SourceFilters; routing?: RouteResult | null; budget?: RunBudget }
 export interface ResearchRun {
   id: string; project_id: string; question: string; document_ids: string[] | null; options: RunOptions | null; status: RunStatus;
   plan: string[] | null; result: ChatResult | null; error: string; created_at: string; event_count: number;
@@ -188,7 +214,7 @@ export interface ProgressEvent {
   type: string; step?: string; message?: string; subquestions?: string[]; query?: string; count?: number; supported?: number; total?: number;
   added?: number; titles?: string[]; counts?: Record<string, number>; errors?: Record<string, string>;
 }
-export const RUN_ACTIVE: RunStatus[] = ["planning", "running"];
+export const RUN_ACTIVE: RunStatus[] = ["planning", "queued", "running", "retry_wait", "verifying"];
 
 export const startResearch = (project_id: string, question: string, document_ids?: string[], options: RunOptions = {}) =>
   req<ResearchRun>("/research", { method: "POST", body: JSON.stringify({ project_id, question, document_ids, ...options }) });
@@ -274,6 +300,53 @@ export interface Review {
 export const getReview = async (projectId: string) => (await req<{ review: Review | null }>(`/projects/${projectId}/review`)).review;
 export const startReview = (projectId: string) => req<{ review: Review }>(`/projects/${projectId}/review`, { method: "POST", body: JSON.stringify({}) });
 
+// ---------- knowledge graph (entities and relations extracted from the project's documents) ----------
+export interface GraphStatus { status: "running" | "done" | "failed"; done?: number; total?: number; error?: string; built_at?: string }
+export interface GraphEntity { id: string; name: string; type: string; mentions: number; degree: number }
+export interface GraphRelation {
+  id: string; source: string; target: string; label: string; document_id: string; filename: string; page: number;
+  passage: string; char_start: number | null; char_end: number | null; verified: false;
+}
+export interface KnowledgeGraph { status: GraphStatus | null; entities: GraphEntity[]; relations: GraphRelation[] }
+export const getGraph = (projectId: string) => req<KnowledgeGraph>(`/projects/${projectId}/graph`);
+export const buildGraph = (projectId: string, document_ids?: string[]) =>
+  req<{ status: GraphStatus }>(`/projects/${projectId}/graph`, { method: "POST", body: JSON.stringify({ document_ids }) });
+
+// ---------- data analysis (every number is computed by pandas/SciPy on the server) ----------
+type Cell = string | number | boolean | null;
+export interface DatasetColumn { name: string; dtype: string; kind: "numeric" | "categorical" | "datetime" | "text"; missing: number; unique: number; sample: Cell[] }
+export interface Dataset {
+  id: string; project_id: string; filename: string; kind: string; size: number; created_at: string;
+  profile: { rows: number; columns: DatasetColumn[]; duplicate_rows: number; check: { column: string; issue: string }[]; preview?: Record<string, Cell>[] };
+}
+export interface NumStat { column: string; count: number; missing: number; mean: number | null; std: number | null; min: number | null; q1: number | null; median: number | null; q3: number | null; max: number | null }
+export interface DatasetAnalysis {
+  describe: { numeric: NumStat[]; categorical: { column: string; top: { value: Cell; count: number }[] }[]; code: string };
+  correlations: { columns: string[]; pairs: { a: string; b: string; r: number | null; p: number | null; n: number }[]; note: string; code: string };
+  outliers: { columns: { column: string; low: number | null; high: number | null; count: number; rows: number[] }[]; code: string };
+}
+export interface Trend { date: string; value: string; period: string; points: { t: string; mean: number | null }[]; slope_per_year: number | null; r2: number | null; p: number | null; n: number; code: string }
+export interface TestResult {
+  kind: "ttest" | "chi2"; column: string; group: string; p: number | null; warnings: string[]; code: string;
+  t?: number | null; groups?: { group: Cell; n: number; mean: number | null; std: number | null }[];
+  chi2?: number | null; dof?: number; table?: { rows: Cell[]; cols: Cell[]; counts: number[][] };
+}
+export interface DatasetSummary { summary: string | null; rejected: boolean; unknown_numbers?: string[]; message?: string; model?: string }
+export const getDatasets = async (projectId: string) => (await req<{ items: Dataset[] }>(`/projects/${projectId}/datasets`)).items;
+export const getDataset = (id: string) => req<Dataset>(`/datasets/${id}`);
+export const uploadDataset = (projectId: string, file: File) => {
+  const form = new FormData();
+  form.append("file", file);
+  return req<Dataset>(`/projects/${projectId}/datasets`, { method: "POST", body: form });
+};
+export const deleteDataset = (id: string) => req<void>(`/datasets/${id}`, { method: "DELETE" });
+export const analyseDataset = (id: string) => req<DatasetAnalysis>(`/datasets/${id}/analysis`);
+export const datasetTrend = (id: string, date: string, value: string) =>
+  req<Trend>(`/datasets/${id}/trend?${new URLSearchParams({ date, value })}`);
+export const datasetTest = (id: string, kind: "ttest" | "chi2", column: string, group: string) =>
+  req<TestResult>(`/datasets/${id}/test?${new URLSearchParams({ kind, column, group })}`);
+export const summariseDataset = (id: string) => req<DatasetSummary>(`/datasets/${id}/summary`, { method: "POST" });
+
 // ---------- usage ----------
 export interface UsageInfo {
   today: { provider: string; kind: string; requests: number; approx_tokens: number }[];
@@ -281,3 +354,9 @@ export interface UsageInfo {
   local: { model: string; embed_model: string };
 }
 export const getUsage = () => req<UsageInfo>("/usage");
+
+// ---------- conversation memory (workflow §11): the turns used to understand follow-ups ----------
+export interface MemoryTurn { id: string; role: "user" | "assistant"; content: string; created_at: string }
+export const getMemory = (projectId: string) => req<{ items: MemoryTurn[]; limit: number }>(`/projects/${projectId}/memory`);
+export const forgetTurn = (projectId: string, messageId: string) => req<void>(`/projects/${projectId}/memory/${messageId}`, { method: "DELETE" });
+export const clearMemory = (projectId: string) => req<void>(`/projects/${projectId}/memory`, { method: "DELETE" });

@@ -6,14 +6,16 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, CheckCircle2, FileText, Loader2, Plus, RotateCcw, Square, Trash2 } from "lucide-react";
 import { Badge, Button, ButtonLink, Card, StateView, Toast, cx, inputCls } from "@/components/ui";
 import { ResultView } from "@/components/LiveAnswer";
-import { RUN_ACTIVE, approvePlan, cancelRun, getProject, getRun, startResearch, watchRun, type ProgressEvent, type ResearchRun } from "@/lib/api";
+import { RUN_ACTIVE, RUN_FINISHED, approvePlan, cancelRun, getProject, getRun, startResearch, watchRun, type ProgressEvent, type ResearchRun, type RunMode } from "@/lib/api";
 import { useApp, type Session } from "@/lib/store";
 import { useToast } from "@/lib/use-toast";
 
 const MAX_STEPS = 8; // same limit the backend enforces
 const STATUS_LABEL: Record<ResearchRun["status"], string> = {
-  planning: "Planning", awaiting_approval: "Waiting for your approval", running: "Running", completed: "Completed", failed: "Failed", cancelled: "Cancelled",
+  planning: "Planning", awaiting_approval: "Waiting for your approval", queued: "Queued", running: "Running", retry_wait: "Waiting to retry",
+  verifying: "Verifying claims", completed: "Completed", partial: "Partial result", failed: "Failed", cancelled: "Cancelled",
 };
+const WORKING: ResearchRun["status"][] = ["queued", "running", "retry_wait", "verifying"];
 
 /** Local list entry for a server run, so the dashboard and project lists show it. The server stays the source of truth. */
 export const runSession = (r: ResearchRun): Session => ({
@@ -23,6 +25,9 @@ export const runSession = (r: ResearchRun): Session => ({
 });
 
 /** Deep research run: plan review -> live agent steps -> verified answer. Everything is read from the server. */
+const MODE_LABEL: Record<RunMode, string> = { deep: "Deep research", academic: "Academic research", comparative: "Comparative research",
+  technical: "Technical research", fact_check: "Fact check" };
+
 export function ResearchRunView({ runId }: { runId: string }) {
   const router = useRouter();
   const update = useApp((s) => s.updateSession);
@@ -37,7 +42,7 @@ export function ResearchRunView({ runId }: { runId: string }) {
   const project = useQuery({ queryKey: ["project", run?.project_id], queryFn: () => getProject(run!.project_id), enabled: !!run });
   const status = run?.status;
   // Follow live runs; replay the saved steps of a finished one once.
-  const follow = status && RUN_ACTIVE.includes(status) ? "live" : status === "completed" ? "done" : "";
+  const follow = status && RUN_ACTIVE.includes(status) ? "live" : status && RUN_FINISHED.includes(status) ? "done" : "";
 
   useEffect(() => {
     if (!follow) return;
@@ -48,7 +53,9 @@ export function ResearchRunView({ runId }: { runId: string }) {
   useEffect(() => { // keep the browser's run list in step with the server
     if (!run) return;
     if (!known) addSession(runSession(run));
-    update(run.id, { status: run.status === "awaiting_approval" ? "planning" : run.status, result: run.result ?? undefined });
+    const local: Session["status"] = run.status === "awaiting_approval" ? "planning" : WORKING.includes(run.status) ? "running"
+      : run.status === "partial" ? "completed" : (run.status as Session["status"]);
+    update(run.id, { status: local, result: run.result ?? undefined });
   }, [status, known]);
 
   if (q.isLoading) return <StateView state="loading" />;
@@ -61,7 +68,7 @@ export function ResearchRunView({ runId }: { runId: string }) {
   const startAgain = async () => {
     setBusy(true);
     try {
-      const r = await startResearch(run.project_id, run.question, run.document_ids ?? undefined);
+      const r = await startResearch(run.project_id, run.question, run.document_ids ?? undefined, run.options ?? {});
       addSession(runSession(r));
       router.replace(`/app/projects/${r.project_id}/research/${r.id}`);
     } catch (e) { show((e as Error).message); setBusy(false); }
@@ -72,11 +79,18 @@ export function ResearchRunView({ runId }: { runId: string }) {
     <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 py-6 md:px-8">
       <header>
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted">
-          <Badge>{run.options?.mode === "fact_check" ? "Fact check" : run.options?.mode === "academic" ? "Academic research" : "Deep research"}</Badge><span>{project.data?.name ?? "Project"}</span><span>·</span>
+          <Badge>{MODE_LABEL[run.options?.mode ?? "deep"]}</Badge><span>{project.data?.name ?? "Project"}</span><span>·</span>
           <time dateTime={run.created_at}>{new Date(run.created_at).toLocaleString()}</time>
           <Badge>{STATUS_LABEL[run.status]}</Badge>
         </div>
         <h1 className="mt-2 text-2xl font-semibold leading-snug">{run.question}</h1>
+        {run.options?.routing && (
+          <p className="mt-2 text-sm text-muted">
+            {run.options.routing.mode === run.options.mode ? "Mode picked automatically" : `Auto suggested ${run.options.routing.mode.replace("_", " ")}; you chose ${MODE_LABEL[run.options.mode ?? "deep"].toLowerCase()}`}
+            {run.options.routing.reason && `: ${run.options.routing.reason}`}
+            {run.options.routing.assumptions.length > 0 && ` Assumed: ${run.options.routing.assumptions.join("; ")}.`}
+          </p>
+        )}
       </header>
 
       {run.status === "planning" && (
@@ -96,12 +110,17 @@ export function ResearchRunView({ runId }: { runId: string }) {
           <Button variant="secondary" disabled={busy} onClick={startAgain}><RotateCcw className="size-4" /> Start again</Button></>} />
       )}
 
-      {(run.status === "running" || (run.status === "completed" && events.length > 0)) && (
-        <Steps events={events} running={run.status === "running"} busy={busy} onCancel={() => act(() => cancelRun(run.id))} />
+      {(WORKING.includes(run.status) || (RUN_FINISHED.includes(run.status) && events.length > 0)) && (
+        <Steps events={events} running={WORKING.includes(run.status)} busy={busy} onCancel={() => act(() => cancelRun(run.id))} />
+      )}
+      {run.status === "retry_wait" && <p role="status" className="text-sm text-warn">A model or connection failed for a moment. The run waits, then continues from its last finished step.</p>}
+      {run.result?.budget && (
+        <p className="text-xs text-muted">Used {run.result.budget.model_calls} of {run.result.budget.max_model_calls} model calls, {run.result.budget.search_calls} of {run.result.budget.max_search_calls} paper/web searches, {Math.round(run.result.budget.seconds / 60)} of {Math.round(run.result.budget.max_seconds / 60)} minutes.
+          {run.result.budget_exhausted && <span className="text-warn"> Stopped early: {run.result.budget_exhausted}.</span>}</p>
       )}
 
       {run.result && <ResultView r={run.result} body={run.result.answer} meta={run.result} question={run.question} projectId={run.project_id} />}
-      {run.status === "completed" && (
+      {RUN_FINISHED.includes(run.status) && (
         <div className="flex justify-end">
           <ButtonLink href={`/app/projects/${run.project_id}/reports/${run.id}`}><FileText className="size-4" /> Report and export</ButtonLink>
         </div>
@@ -167,6 +186,7 @@ function Steps({ events, running, busy, onCancel }: { events: ProgressEvent[]; r
     if (e.type === "evidence") return [{ text: `${e.count} evidence passages collected so far`, sub: true }];
     if (e.type === "verification") return [{ text: `${e.supported} of ${e.total} claims supported by their citations`, sub: true }];
     if (e.type === "contradictions") return [{ text: e.count ? `${e.count} disagreement(s) between sources found` : "No disagreement between sources found", sub: true }];
+    if (e.type === "comparison") return [{ text: e.count ? `Comparison table: ${e.count} checked cell(s)` : "No comparison table: the evidence didn't cover the items on shared points", sub: true }];
     return [];
   });
   return (

@@ -92,6 +92,7 @@ that gave no sub-questions, or a run interrupted by a restart (a running run goe
 
 ## Usage and health
 - `GET /usage` → `{today: [{provider, kind, requests, approx_tokens}], gemini: {configured, model, requests_today, daily_limit}, local: {model, embed_model}}`
+- `GET /evaluation` → `{items: [{file, kind: retrieval|answers|scifact, date, k, questions or claims, embed_model, rerank_model, device, prompt_version, results: {method: metrics}}], prompt_version}`: saved offline evaluation runs from `ai_engine/evaluation/results`, newest first, without per-question rows. `prompt_version` is the hash of the current prompt files (`ai_engine/prompts/*.txt`); research results carry the one they were made with.
 - `GET /health/live` → `{status: "ok"}`
 
 ## Model routing (D-30, D-32)

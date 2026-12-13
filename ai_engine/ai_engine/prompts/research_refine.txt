@@ -1,0 +1,4 @@
+These claims could not be verified against the evidence found so far:
+{claims}
+Write up to 2 new search queries that could find evidence for them.
+Return JSON: {{"queries": ["..."]}}

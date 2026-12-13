@@ -27,13 +27,25 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 // ---------- accounts ----------
-export interface User { id: string; email: string; name: string }
+export interface User { id: string; email: string; name: string; email_verified?: boolean; mfa_enabled?: boolean }
 export const register = (name: string, email: string, password: string) =>
   req<User>("/auth/register", { method: "POST", body: JSON.stringify({ name, email, password }) });
-export const login = (email: string, password: string) =>
-  req<User>("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) });
+export const login = (email: string, password: string, code?: string) =>
+  req<User>("/auth/login", { method: "POST", body: JSON.stringify({ email, password, code }) });
+export const forgotPassword = (email: string) => req<{ sent: boolean }>("/auth/forgot", { method: "POST", body: JSON.stringify({ email }) });
+export const resetPassword = (token: string, password: string) =>
+  req<{ reset: boolean }>("/auth/reset", { method: "POST", body: JSON.stringify({ token, password }) });
+export const verifyEmail = (token: string) => req<{ email_verified: boolean }>("/auth/verify", { method: "POST", body: JSON.stringify({ token }) });
+export const resendVerification = () => req<{ sent: boolean }>("/me/verify-email", { method: "POST" });
+export const mfaSetup = () => req<{ secret: string; otpauth_uri: string }>("/me/mfa/setup", { method: "POST" });
+export const mfaEnable = (code: string) => req<{ mfa_enabled: boolean }>("/me/mfa/enable", { method: "POST", body: JSON.stringify({ code }) });
+export const mfaDisable = (password: string, code: string) =>
+  req<{ mfa_enabled: boolean }>("/me/mfa/disable", { method: "POST", body: JSON.stringify({ password, code }) });
+export interface AuditItem { action: string; detail: Record<string, string>; ip: string; at: string }
+export const getAudit = async () => (await req<{ items: AuditItem[] }>("/me/audit")).items;
 export const logout = () => req<void>("/auth/logout", { method: "POST" });
 export const getMe = () => req<User>("/me");
+export const deleteAccount = (password: string) => req<void>("/me/delete", { method: "POST", body: JSON.stringify({ password }) });
 
 // ---------- projects ----------
 interface ApiProject { id: string; name: string; description: string; created_at: string; allow_cloud_for_documents: boolean; document_count: number }
@@ -56,15 +68,21 @@ export interface DocSource {
   provider: string; url: string | null; doi: string | null; authors: string[]; year: number | null; venue: string | null;
   is_preprint: boolean; peer_reviewed: boolean | null; license: string | null; full_text: boolean; query: string; retrieved_at: string;
 }
-interface ApiDoc { id: string; project_id: string; filename: string; kind: "pdf" | "docx" | "txt" | "paper" | "web"; size: number; status: string; error: string; pages: number; source: DocSource | null; ocr: OcrInfo | null; created_at: string }
-const STATUS: Record<string, DocStatus> = { queued: "uploaded", parsing: "parsing", embedding: "indexing", ready: "ready", failed: "failed" };
+interface ApiDoc { id: string; project_id: string; filename: string; kind: "pdf" | "docx" | "pptx" | "txt" | "code" | "paper" | "web"; size: number; status: string; error: string; pages: number; source: DocSource | null; ocr: OcrInfo | null; created_at: string; version?: number; replaces?: string | null }
+const STATUS: Record<string, DocStatus> = { queued: "uploaded", parsing: "parsing", embedding: "indexing", ready: "ready", failed: "failed", superseded: "superseded" };
 /** Scanned pages read with OCR; mean word confidence 0-100. Pages under LOW_OCR are worth checking against the original. */
 export interface OcrInfo { pages: number[]; mean_confidence: number; low_confidence_pages: number[] }
 export const LOW_OCR = 80;
-export type RealDoc = SourceDoc & { error: string; pageCount: number; source: DocSource | null; ocr: OcrInfo | null; ocrByPage: Record<number, number> };
-const PROVIDER: Record<string, string> = { openalex: "OpenAlex", crossref: "Crossref", arxiv: "arXiv", semantic_scholar: "Semantic Scholar", web: "Web search" };
+/** A figure, table or numbered equation found on a PDF page; bbox in PDF points. */
+export interface Region { kind: "figure" | "table" | "equation"; label: string; caption: string; bbox: [number, number, number, number] }
+export type RealDoc = SourceDoc & { version: number; replaces: string | null; error: string; pageCount: number; source: DocSource | null; ocr: OcrInfo | null; ocrByPage: Record<number, number>;
+  regionsByPage: Record<number, Region[]>; hasImage: boolean };
+/** PNG of the original PDF page, or of one region of it (index into that page's regions). */
+export const pageImageUrl = (docId: string, page: number, region?: number) =>
+  `${BASE}/documents/${docId}/pages/${page}/image${region != null ? `?region=${region}` : ""}`;
+const PROVIDER: Record<string, string> = { openalex: "OpenAlex", crossref: "Crossref", arxiv: "arXiv", semantic_scholar: "Semantic Scholar", pubmed: "PubMed", web: "Web search", url: "a link you added" };
 const sourceType = (s: DocSource): SourceDoc["sourceType"] =>
-  s.provider === "web" ? "Web" : s.is_preprint ? "Preprint" : s.peer_reviewed ? "Peer-reviewed" : "Report";
+  s.provider === "web" || s.provider === "url" ? "Web" : s.is_preprint ? "Preprint" : s.peer_reviewed ? "Peer-reviewed" : "Report";
 const toDoc = (d: ApiDoc): RealDoc => {
   const s = d.source;
   return {
@@ -72,7 +90,9 @@ const toDoc = (d: ApiDoc): RealDoc => {
     venue: s ? [s.venue, `via ${PROVIDER[s.provider] ?? s.provider}`, s.full_text ? "full text" : "abstract only"].filter(Boolean).join(" · ") : "Uploaded document",
     doi: s?.doi ?? undefined, url: s?.url ?? undefined,
     kind: d.kind, sourceType: s ? sourceType(s) : "Upload", status: STATUS[d.status] ?? "uploaded",
+    version: d.version ?? 1, replaces: d.replaces ?? null,
     sizeKb: Math.round(d.size / 1024), addedAt: d.created_at.slice(0, 10), pages: [], error: d.error, pageCount: d.pages, source: s, ocr: d.ocr ?? null, ocrByPage: {},
+    regionsByPage: {}, hasImage: false,
   };
 };
 
@@ -90,8 +110,13 @@ export async function getDocument(id: string): Promise<RealDoc | null> {
   const doc = toDoc(d);
   if (d.status !== "ready") return doc;
   const pages = await Promise.all(Array.from({ length: d.pages }, (_, i) =>
-    req<{ page: number; ocr_confidence: number | null; chunks: { chunk_id: string; text: string }[] }>(`/documents/${id}/pages/${i + 1}`).catch(() => null)));
-  for (const p of pages) if (p && p.ocr_confidence != null) doc.ocrByPage[p.page] = p.ocr_confidence;
+    req<{ page: number; ocr_confidence: number | null; chunks: { chunk_id: string; text: string }[]; regions?: Region[]; has_image?: boolean }>(
+      `/documents/${id}/pages/${i + 1}`).catch(() => null)));
+  for (const p of pages) {
+    if (p && p.ocr_confidence != null) doc.ocrByPage[p.page] = p.ocr_confidence;
+    if (p?.regions?.length) doc.regionsByPage[p.page] = p.regions;
+    if (p?.has_image) doc.hasImage = true;
+  }
   doc.pages = pages.filter((p) => p !== null).map((p) => ({
     n: p.page, passages: p.chunks.map((c) => ({ id: c.chunk_id, text: c.text, section: `Page ${p.page}` })),
   }));
@@ -104,6 +129,11 @@ export const uploadDocument = async (projectId: string, file: File) => {
   const d = await req<ApiDoc & { duplicate: boolean }>(`/projects/${projectId}/documents/upload`, { method: "POST", body: form });
   return { doc: toDoc(d), duplicate: d.duplicate };
 };
+/** Fetch a public web page or PDF by URL into the project; indexed like an upload. */
+export const addDocumentUrl = async (projectId: string, url: string) => {
+  const d = await req<ApiDoc & { duplicate: boolean }>(`/projects/${projectId}/documents/url`, { method: "POST", body: JSON.stringify({ url }) });
+  return { doc: toDoc(d), duplicate: d.duplicate };
+};
 export const deleteDocument = (id: string) => req<void>(`/documents/${id}`, { method: "DELETE" });
 
 // ---------- chat (SSE over fetch, because EventSource can't POST) ----------
@@ -112,16 +142,25 @@ export interface Citation {
   char_start: number | null; char_end: number | null;
   /** Set when the passage was read from a scanned page with OCR: mean word confidence 0-100. */
   ocr_confidence?: number | null;
+  /** Research reports: heuristic 0-100 (workflow §20), not a probability that the source is right. */
+  credibility?: { score: number; parts: Record<"authority" | "relevance" | "methodology" | "freshness" | "corroboration", number> };
+  /** Citations with the same group come from one original source (same DOI or title, or copied text). */
+  group?: number;
 }
-export type Verdict = "supported" | "partial" | "contradicted" | "unsupported" | "unverified";
+/** edited: changed by the user and not checked again yet. */
+export type Verdict = "supported" | "partial" | "contradicted" | "unsupported" | "unverified" | "edited";
 export type Stance = "supports" | "contradicts" | "neutral";
 /** stances: how each cited passage relates to the claim (absent when the verifier didn't say). */
-export interface Claim { text: string; verdict: Verdict; reason: string; citations: number[]; stances?: { citation: number; stance: Stance }[] }
+export interface Claim { text: string; verdict: Verdict; reason: string; citations: number[]; stances?: { citation: number; stance: Stance }[];
+  /** Research reports: how many different original sources support the claim. */
+  independent_sources?: number }
 /** Sources that disagree; each side points at a numbered citation. */
 export interface Contradiction { topic: string; sides: { citation: number; position: string }[] }
 export type FactVerdict = "supported" | "contradicted" | "mixed" | "insufficient";
 export interface FactEvidence { citation: number; relation: "supports" | "contradicts" | "neutral"; rationale: string }
 export interface ChatResult {
+  /** Saved assistant message (quick/document chat), for feedback. */
+  message_id?: string;
   answer: string; citations: Citation[]; model: string; provider: "cloud" | "local" | ""; fallback: boolean; fallback_reason: string;
   /** answered | uncited (no valid citation, so not grounded) | insufficient_evidence | general | completed | partial */
   status: string; claims: Claim[]; limitations: string[];
@@ -183,7 +222,7 @@ export function parseSse(block: string): ChatEvent | null {
 /** Workflow §8 states. partial: finished with unresolved evidence or a used-up budget; its report is still readable. */
 export type RunStatus = "planning" | "awaiting_approval" | "queued" | "running" | "retry_wait" | "verifying" | "completed" | "partial" | "failed" | "cancelled";
 export const RUN_FINISHED: RunStatus[] = ["completed", "partial"];
-export const ACADEMIC_PROVIDERS = ["openalex", "crossref", "arxiv", "semantic_scholar"] as const;
+export const ACADEMIC_PROVIDERS = ["openalex", "crossref", "arxiv", "semantic_scholar", "pubmed"] as const;
 export type Provider = (typeof ACADEMIC_PROVIDERS)[number] | "web";
 export interface SourceFilters {
   year_from?: number; year_to?: number; include_preprints?: boolean; peer_reviewed_only?: boolean; domains?: string[]; exclude_domains?: string[];
@@ -222,6 +261,12 @@ export const getRun = (id: string) => req<ResearchRun>(`/research/${id}`);
 export const getRuns = async (projectId: string) => (await req<{ items: ResearchRun[] }>(`/projects/${projectId}/research`)).items;
 export const approvePlan = (id: string, subquestions: string[]) =>
   req<ResearchRun>(`/research/${id}/approve`, { method: "POST", body: JSON.stringify({ subquestions }) });
+export const editClaim = (id: string, i: number, text: string) =>
+  req<ResearchRun>(`/research/${id}/claims/${i}`, { method: "PATCH", body: JSON.stringify({ text }) });
+export const reverifyRun = (id: string) => req<ResearchRun>(`/research/${id}/reverify`, { method: "POST" });
+export interface ReportVersion { version: number; saved_at: string; status: string; answer: string }
+export const getVersions = (id: string) => req<{ items: ReportVersion[]; current: number }>(`/research/${id}/versions`);
+export const restoreVersion = (id: string, v: number) => req<ResearchRun>(`/research/${id}/versions/${v}/restore`, { method: "POST" });
 export const cancelRun = (id: string) => req<ResearchRun>(`/research/${id}/cancel`, { method: "POST" });
 
 /** Replays the run's saved events, then follows it live. EventSource resumes with Last-Event-ID if the line drops. */
@@ -236,9 +281,11 @@ export function watchRun(id: string, onProgress: (e: ProgressEvent) => void, onS
   return () => es.close();
 }
 
-export type ExportFormat = "md" | "html" | "pdf" | "docx" | "bib" | "ris";
+export type ExportFormat = "md" | "html" | "pdf" | "docx" | "pptx" | "csv" | "xlsx" | "bib" | "ris";
+export type RefStyle = "apa" | "ieee" | "mla" | "harvard" | "chicago";
+export const REF_STYLES: [RefStyle, string][] = [["apa", "APA 7"], ["ieee", "IEEE"], ["mla", "MLA 9"], ["harvard", "Harvard"], ["chicago", "Chicago (author-date)"]];
 /** Server-built report of a completed run (same origin, so the session cookie goes along). */
-export const exportUrl = (runId: string, format: ExportFormat, style: "apa" | "ieee" = "apa") =>
+export const exportUrl = (runId: string, format: ExportFormat, style: RefStyle = "apa") =>
   `${BASE}/research/${runId}/export?format=${format}&style=${style}`;
 
 // ---------- reference library ----------
@@ -252,7 +299,7 @@ export interface Integrity {
   updates?: { kind: "retraction" | "correction" | "concern" | "other"; label: string; source: string; notice_doi: string | null; date: string | null }[];
 }
 export const checkRetractions = (projectId: string) => req<{ started: number }>(`/projects/${projectId}/integrity`, { method: "POST" });
-export const getReferences = async (projectId: string, style: "apa" | "ieee") =>
+export const getReferences = async (projectId: string, style: RefStyle) =>
   (await req<{ items: Reference[] }>(`/projects/${projectId}/references?style=${style}`)).items;
 export const referencesExportUrl = (projectId: string, format: "bib" | "ris") => `${BASE}/projects/${projectId}/references/export?format=${format}`;
 
@@ -339,6 +386,10 @@ export const uploadDataset = (projectId: string, file: File) => {
   form.append("file", file);
   return req<Dataset>(`/projects/${projectId}/datasets`, { method: "POST", body: form });
 };
+export interface SqlResult { query: string; columns: string[]; rows: Cell[][]; truncated: boolean; error: string | null; tables: Record<string, string>; model: string | null }
+/** Read-only SQL over the project's datasets; with `question` instead of `query` the model writes the query. */
+export const runSql = (projectId: string, body: { query?: string; question?: string }) =>
+  req<SqlResult>(`/projects/${projectId}/sql`, { method: "POST", body: JSON.stringify(body) });
 export const deleteDataset = (id: string) => req<void>(`/datasets/${id}`, { method: "DELETE" });
 export const analyseDataset = (id: string) => req<DatasetAnalysis>(`/datasets/${id}/analysis`);
 export const datasetTrend = (id: string, date: string, value: string) =>
@@ -360,3 +411,32 @@ export interface MemoryTurn { id: string; role: "user" | "assistant"; content: s
 export const getMemory = (projectId: string) => req<{ items: MemoryTurn[]; limit: number }>(`/projects/${projectId}/memory`);
 export const forgetTurn = (projectId: string, messageId: string) => req<void>(`/projects/${projectId}/memory/${messageId}`, { method: "DELETE" });
 export const clearMemory = (projectId: string) => req<void>(`/projects/${projectId}/memory`, { method: "DELETE" });
+
+// ---------- notes, bookmarks, feedback, remembered facts ----------
+export type NoteTarget =
+  | { type: "passage"; document_id: string; page: number; char_start?: number | null; char_end?: number | null; text?: string; filename?: string }
+  | { type: "document"; document_id: string; filename?: string }
+  | { type: "run"; run_id: string; question?: string };
+export interface Note { id: string; project_id: string; kind: "note" | "bookmark"; text: string; target: NoteTarget | null; created_at: string; updated_at: string }
+export const getNotes = async (projectId: string) => (await req<{ items: Note[] }>(`/projects/${projectId}/notes`)).items;
+export const addNote = (projectId: string, n: { kind?: "note" | "bookmark"; text?: string; target?: NoteTarget }) =>
+  req<Note>(`/projects/${projectId}/notes`, { method: "POST", body: JSON.stringify(n) });
+export const editNote = (id: string, text: string) => req<Note>(`/notes/${id}`, { method: "PATCH", body: JSON.stringify({ text }) });
+export const deleteNote = (id: string) => req<void>(`/notes/${id}`, { method: "DELETE" });
+export type FeedbackReason = "wrong citation" | "missing source" | "not relevant" | "incorrect" | "too long" | "other";
+export const sendFeedback = (f: { target_type: "message" | "run"; target_id: string; rating: 1 | -1; reasons?: FeedbackReason[]; comment?: string }) =>
+  req<{ saved: boolean }>("/feedback", { method: "POST", body: JSON.stringify(f) });
+export interface Fact { id: string; text: string; created_at: string }
+export const getFacts = (projectId: string) => req<{ items: Fact[]; limit: number }>(`/projects/${projectId}/facts`);
+export const addFact = (projectId: string, text: string) => req<Fact>(`/projects/${projectId}/facts`, { method: "POST", body: JSON.stringify({ text }) });
+export const editFact = (id: string, text: string) => req<Fact>(`/facts/${id}`, { method: "PATCH", body: JSON.stringify({ text }) });
+export const deleteFact = (id: string) => req<void>(`/facts/${id}`, { method: "DELETE" });
+
+/** Offline evaluation runs saved in ai_engine/evaluation/results (workflow §17). */
+export interface EvalRun {
+  file: string; kind: "retrieval" | "answers" | "scifact"; date?: string; k: number; questions?: number; claims?: number; abstracts?: number;
+  no_answer_questions?: number; gold_labels?: Record<string, number>; dataset?: string;
+  embed_model?: string; rerank_model?: string; device?: string; prompt_version?: string;
+  results: Record<string, Record<string, number | Record<string, number>>>;
+}
+export const getEvaluation = () => req<{ items: EvalRun[]; prompt_version: string }>("/evaluation");

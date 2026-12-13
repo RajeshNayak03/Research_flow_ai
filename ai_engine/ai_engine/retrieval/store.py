@@ -25,11 +25,15 @@ def collection_name(embed_model: str) -> str:
 
 class Store:
     def __init__(self, embedder, path: str | None = None):
-        """path=None uses RF_DATA_DIR/qdrant; ':memory:' for tests."""
+        """path=None uses RF_QDRANT_URL (a Qdrant server) if set, else RF_DATA_DIR/qdrant; ':memory:' for tests."""
         self.embedder = embedder
         self.collection = collection_name(embedder.name)
+        # Embedded Qdrant locks its folder to one process; a queue worker and the API share a server instead.
+        self.shared = path is None and bool(config.QDRANT_URL)
         if path == ":memory:":
             self.client = QdrantClient(location=":memory:")
+        elif self.shared:
+            self.client = QdrantClient(url=config.QDRANT_URL)
         else:
             p = path or str(config.DATA_DIR / "qdrant")
             self.client = QdrantClient(path=p)
@@ -111,6 +115,11 @@ class Store:
         # shortcut: BM25 is rebuilt in memory per project after each change; fine for a few
         # thousand chunks. Move to Qdrant sparse vectors (IDF modifier) if projects grow large.
         with self._lock:
+            if self.shared and project_id in self._bm25 and self.client.count(
+                    self.collection, count_filter=self._filter(project_id), exact=True).count != len(self._bm25[project_id][1]):
+                # another process (a queue worker) changed this project. shortcut: a change that keeps the chunk
+                # count equal goes unnoticed until the next one; add a version counter if that matters.
+                self._bm25.pop(project_id)
             if project_id not in self._bm25:
                 payloads, offset = [], None
                 while True:

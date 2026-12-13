@@ -2,10 +2,12 @@
 import llm_gateway
 from llm_gateway import ModelUnavailable  # noqa: F401  (re-exported for main.py)
 
+from . import tracing
 from .db import SessionLocal, Usage
 
 
 def _sink(r: dict) -> None:
+    tracing.record(r)
     with SessionLocal() as db:
         db.add(Usage(user_id=r.get("user_id"), kind=r.get("purpose") or r.get("kind", "chat"), provider=r["provider"],
                      model=r["model"], approx_tokens=r.get("total_tokens") or 0, latency_ms=r.get("latency_ms", 0),

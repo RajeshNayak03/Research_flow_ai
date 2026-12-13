@@ -26,6 +26,10 @@ class User(Base):
     name: Mapped[str] = mapped_column(String, default="")
     password_hash: Mapped[str] = mapped_column(String)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    email_verified: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+    # TOTP (RFC 6238) second factor: the base32 secret is set at setup, used only once enabled.
+    totp_secret: Mapped[str | None] = mapped_column(String, nullable=True)
+    totp_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
 
 
 class Session(Base):
@@ -33,6 +37,27 @@ class Session(Base):
     token_hash: Mapped[str] = mapped_column(String, primary_key=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Token(Base):
+    """One-time email link: purpose verify (48 h) or reset (1 h). Only the hash is stored."""
+    __tablename__ = "tokens"
+    token_hash: Mapped[str] = mapped_column(String, primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    purpose: Mapped[str] = mapped_column(String)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class AuditEvent(Base):
+    """Security-relevant actions (sign-ins, deletions, exports, privacy and MFA changes). Deleted with the account."""
+    __tablename__ = "audit_events"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    action: Mapped[str] = mapped_column(String)
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)
+    ip: Mapped[str] = mapped_column(String, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
 
 
 class Project(Base):
@@ -77,6 +102,12 @@ class Document(Base):
     # Scanned pages read with OCR: {"pages": [n, ...], "mean_confidence": 0-100, "low_confidence_pages": [n, ...]}.
     # None when every page had a text layer.
     ocr: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Versions: an upload with the same file name but new content replaces the earlier document once it is ready.
+    # The earlier one becomes status "superseded": out of search, still openable from old citations.
+    replaces: Mapped[str | None] = mapped_column(String, nullable=True)
+    version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # PDF figures, tables and numbered equations: {page: [{kind, label, caption, bbox}]} (bbox in PDF points)
+    regions: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
@@ -88,6 +119,42 @@ class Chunk(Base):
     idx: Mapped[int] = mapped_column(Integer)
     text: Mapped[str] = mapped_column(Text)
     ocr_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)  # page read with OCR: mean word confidence
+
+
+class Note(Base):
+    """A note or bookmark in a project. target: what it is attached to, e.g. {type: passage, document_id, page,
+    char_start, char_end, text}, {type: run, run_id} or {type: document, document_id}; None for a free note."""
+    __tablename__ = "notes"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String, default="note")  # note | bookmark
+    text: Mapped[str] = mapped_column(Text, default="")
+    target: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+
+class Feedback(Base):
+    """Rating of an answer or a research report, with an optional comment (workflow §16 continuous improvement)."""
+    __tablename__ = "feedback"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    target_type: Mapped[str] = mapped_column(String)  # message | run
+    target_id: Mapped[str] = mapped_column(String, index=True)
+    rating: Mapped[int] = mapped_column(Integer)  # 1 helpful, -1 not helpful
+    reasons: Mapped[list] = mapped_column(JSON, default=list)  # e.g. wrong citation, missing source, not relevant
+    comment: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class MemoryFact(Base):
+    """Long-term project memory: things the user asked to remember (topic, scope, preferences). Used to interpret
+    questions, never as evidence; the user can see, edit and delete every one."""
+    __tablename__ = "memory_facts"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 class Message(Base):
@@ -119,6 +186,7 @@ class ResearchRun(Base):
     plan: Mapped[list | None] = mapped_column(JSON, nullable=True)  # sub-questions; None until the planner answers
     events: Mapped[list] = mapped_column(JSON, default=list)  # progress events of the current attempt, in order
     result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    versions: Mapped[list | None] = mapped_column(JSON, nullable=True)  # earlier results, saved before each edit
     error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
@@ -184,18 +252,34 @@ SessionLocal = sessionmaker(expire_on_commit=False)
 
 
 def init(url: str | None = None) -> None:
-    """shortcut: create_all instead of Alembic migrations, add Alembic when moving to PostgreSQL."""
+    """SQLite (default): create_all, then add new nullable columns to an older file. PostgreSQL: Alembic migrations."""
     global engine
-    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
-    engine = create_engine(url or f"sqlite:///{config.DATA_DIR / 'researchflow.db'}", connect_args={"check_same_thread": False})
+    url = url or config.DATABASE_URL
+    if url.startswith("sqlite"):
+        config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        engine = create_engine(url, connect_args={"check_same_thread": False})
 
-    @event.listens_for(engine, "connect")
-    def _fk(conn, _):  # SQLite ignores ON DELETE CASCADE unless this is on
-        conn.execute("PRAGMA foreign_keys=ON")
+        @event.listens_for(engine, "connect")
+        def _fk(conn, _):  # SQLite ignores ON DELETE CASCADE unless this is on
+            conn.execute("PRAGMA foreign_keys=ON")
 
-    Base.metadata.create_all(engine)
-    _add_missing_columns()
+        Base.metadata.create_all(engine)
+        _add_missing_columns()
+    else:
+        engine = create_engine(url, pool_pre_ping=True)
+        migrate(engine)
     SessionLocal.configure(bind=engine)
+
+
+def migrate(eng) -> None:
+    """Bring the database to the latest Alembic revision (backend/migrations)."""
+    from alembic import command
+    from alembic.config import Config
+
+    cfg = Config(str(config.ROOT / "backend" / "alembic.ini"))
+    with eng.begin() as conn:
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "head")
 
 
 def _add_missing_columns() -> None:

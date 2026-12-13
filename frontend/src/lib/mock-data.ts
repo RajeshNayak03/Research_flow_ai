@@ -7,7 +7,7 @@
 export type ModeId = "auto" | "quick" | "deep" | "academic" | "document" | "comparative" | "data" | "factcheck" | "technical";
 
 // Source states from UI_UX_REQUIREMENTS §14.
-export type DocStatus = "uploaded" | "validating" | "parsing" | "indexing" | "ready" | "failed" | "restricted";
+export type DocStatus = "uploaded" | "validating" | "parsing" | "indexing" | "ready" | "failed" | "restricted" | "superseded";
 
 export interface Passage { id: string; text: string; section: string }
 export interface DocPage { n: number; passages: Passage[] }
@@ -20,7 +20,7 @@ export interface SourceDoc {
   venue: string;
   doi?: string;
   url?: string;
-  kind: "pdf" | "docx" | "txt" | "url" | "csv" | "paper" | "web";
+  kind: "pdf" | "docx" | "pptx" | "txt" | "code" | "url" | "csv" | "paper" | "web";
   sourceType: "Peer-reviewed" | "Preprint" | "Report" | "Web" | "Dataset" | "Upload";
   status: DocStatus;
   sizeKb: number;

@@ -1,0 +1,6 @@
+Each group below holds passages from different sources that are about a similar topic. For each group,
+give a short theme name (2 to 6 words) and a one or two sentence summary of what the sources say, citing passages
+like [E1]. Cite only passages from that group. {note}
+Return JSON: {{"themes": [{{"group": 1, "name": "...", "summary": "... [E1]"}}]}}
+
+{groups}

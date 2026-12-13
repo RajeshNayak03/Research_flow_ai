@@ -6,6 +6,7 @@ from . import config, routing
 from .agents import evidence as checks, graph as kg
 from .agents import budget as budgets
 from .agents import review as lit
+from .agents.verify import verify_claims
 from .agents.research import MAX_EVIDENCE, Cancelled, build_graph, propose_plan, report
 from .ingestion import IngestError, chunk_code, chunk_pages, parse
 from .ingestion.parse import CODE_EXT
@@ -79,12 +80,13 @@ def answer(project_id: str, question: str, allow_cloud: bool = False,
 
 
 def answer_stream(project_id: str, question: str, allow_cloud: bool = False,
-                  doc_ids: list[str] | None = None, history: list[dict] | None = None, graph=None) -> Iterator[dict]:
+                  doc_ids: list[str] | None = None, history: list[dict] | None = None, graph=None,
+                  facts: list[str] | None = None) -> Iterator[dict]:
     """Event generator for SSE: standalone, evidence, model, delta, done. history: earlier turns of this project's
     conversation; a follow-up is first rewritten into a standalone question, which is what gets searched and answered."""
     store, reranker = _engine()
     asked = question
-    question = standalone(question, history or [], allow_cloud)
+    question = standalone(question, history or [], allow_cloud, facts)
     if question != asked:
         yield {"type": "standalone", "question": question}
     evidence = label(relevant(hybrid_search(store, reranker, project_id, rewrite_query(question),
@@ -263,5 +265,5 @@ def screen_document(project_id: str, doc_id: str, title: str, inclusion: list[st
             "evidence": _public(by_id[out["evidence_id"]]) if out["evidence_id"] else None}
 
 
-__all__ = ["route_question", "build_knowledge_graph", "check_fact", "review_themes", "screen_document", "extract_paper", "Cancelled", "IngestError", "configure", "ingest_document", "ingest_pages", "delete_document", "search", "answer",
+__all__ = ["verify_claims", "route_question", "build_knowledge_graph", "check_fact", "review_themes", "screen_document", "extract_paper", "Cancelled", "IngestError", "configure", "ingest_document", "ingest_pages", "delete_document", "search", "answer",
            "answer_stream", "plan_research", "run_research"]

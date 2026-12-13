@@ -4,16 +4,16 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Download } from "lucide-react";
 import { ButtonLink, Card, StateView, cx, inputCls } from "@/components/ui";
-import { RUN_FINISHED, exportUrl, getRun, type ExportFormat } from "@/lib/api";
+import { RUN_FINISHED, exportUrl, getRun, type ExportFormat, REF_STYLES, type RefStyle } from "@/lib/api";
 
-const FORMATS: [ExportFormat, string][] = [["pdf", "PDF"], ["docx", "Word"], ["md", "Markdown"], ["html", "HTML"], ["bib", "BibTeX"], ["ris", "RIS"]];
+const FORMATS: [ExportFormat, string][] = [["pdf", "PDF"], ["docx", "Word"], ["pptx", "PowerPoint"], ["xlsx", "Excel"], ["csv", "CSV"], ["md", "Markdown"], ["html", "HTML"], ["bib", "BibTeX"], ["ris", "RIS"]];
 
-/** The server-built report of a completed run: preview plus downloads. Built from the saved, verified result only,
- *  so what you export is exactly what was checked (editing would invalidate the claim checks). */
+/** The server-built report of a completed run: preview plus downloads. Built from the saved result, including the
+ *  user's edits (made on the run page); edited claims that were not re-checked are listed under limitations. */
 export default function RunReport() {
   const { id, reportId } = useParams<{ id: string; reportId: string }>();
   const run = useQuery({ queryKey: ["run", reportId], queryFn: () => getRun(reportId), retry: false });
-  const [style, setStyle] = useState<"apa" | "ieee">("apa");
+  const [style, setStyle] = useState<RefStyle>("apa");
 
   if (run.isLoading) return <StateView state="loading" />;
   if (!run.data) return <StateView state="denied" action={<ButtonLink href="/app/reports" variant="secondary">All reports</ButtonLink>} />;
@@ -26,8 +26,8 @@ export default function RunReport() {
     <div className="mx-auto flex max-w-4xl flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex items-center gap-2 text-sm"><span className="text-muted">References</span>
-          <select className={inputCls} value={style} onChange={(e) => setStyle(e.target.value as "apa" | "ieee")}>
-            <option value="apa">APA 7</option><option value="ieee">IEEE</option></select></label>
+          <select className={inputCls} value={style} onChange={(e) => setStyle(e.target.value as RefStyle)}>
+            {REF_STYLES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
         <div className="ml-auto flex flex-wrap gap-2">
           {FORMATS.map(([f, label]) => (
             <a key={f} href={exportUrl(reportId, f, style)} download
@@ -37,7 +37,7 @@ export default function RunReport() {
           ))}
         </div>
       </div>
-      <p className="text-sm text-muted">BibTeX and RIS hold the cited sources only. Missing authors, years or DOIs are left out, never guessed.</p>
+      <p className="text-sm text-muted">BibTeX and RIS hold the cited sources only. Excel and CSV hold the claim checks and references as tables. Missing authors, years or DOIs are left out, never guessed.</p>
       <Card className="p-0">
         <iframe title="Report preview" src={exportUrl(reportId, "html", style)} sandbox="" className="h-[75vh] w-full rounded-xl bg-white" />
       </Card>

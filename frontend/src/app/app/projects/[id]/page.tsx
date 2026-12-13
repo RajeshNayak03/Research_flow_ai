@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileText, Plus, ScrollText, X } from "lucide-react";
 import { Badge, Button, ButtonLink, Card, PageHeader, Skeleton, StateView } from "@/components/ui";
 import { DocStatus } from "@/components/DocStatus";
+import { FactsCard, NotesCard } from "@/components/Workspace";
 import { RUN_FINISHED, clearMemory, forgetTurn, getDocuments, getMemory, getProject, getRuns, setAllowCloud } from "@/lib/api";
 import type { ModeId } from "@/lib/mock-data";
 import { modeById } from "@/lib/modes";
@@ -84,6 +85,8 @@ export default function ProjectPage() {
               </ul>
             )}
           </Card>
+          <FactsCard projectId={id} />
+          <NotesCard projectId={id} />
           <h2 className="mb-3 font-semibold">Sources</h2>
           <Card className="p-0"><ul className="divide-y divide-line">
             {docs.data?.map((d) => (

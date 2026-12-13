@@ -17,7 +17,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from .. import config
+from .. import config, prompts
 from ..ingestion import chunk_pages, parse
 from ..retrieval.hybrid import hybrid_search
 from ..rag.answer import relevant
@@ -32,12 +32,17 @@ def load(store, corpus: Path, chunk_tokens: int) -> None:
         store.add(PROJECT, f.name, f.name, chunk_pages(parse(f), chunk_tokens, chunk_tokens // 5))
 
 
-def methods(store, reranker, k: int) -> dict:
-    """Each method as question -> top-k passages, called separately so its latency is its own."""
-    return {"bm25": lambda q: store.sparse(PROJECT, q, k),
-            "dense": lambda q: store.dense(PROJECT, q, k),
-            "hybrid": lambda q: hybrid_search(store, reranker, PROJECT, [q], k, rerank=False),
-            "hybrid+rerank": lambda q: hybrid_search(store, reranker, PROJECT, [q], k)}
+def methods(store, reranker, k: int, llm: bool = False) -> dict:
+    """Each method as question -> top-k passages, called separately so its latency is its own.
+    With llm, also hybrid+rerank searched with the question plus a HyDE passage (its latency includes that call)."""
+    out = {"bm25": lambda q: store.sparse(PROJECT, q, k),
+           "dense": lambda q: store.dense(PROJECT, q, k),
+           "hybrid": lambda q: hybrid_search(store, reranker, PROJECT, [q], k, rerank=False),
+           "hybrid+rerank": lambda q: hybrid_search(store, reranker, PROJECT, [q], k)}
+    if llm:
+        from ..rag.rewrite import hyde_passage
+        out["hyde+rerank"] = lambda q: hybrid_search(store, reranker, PROJECT, [q, *filter(None, [hyde_passage(q)])], k)
+    return out
 
 
 def _answer(question: str, hits: list[dict]) -> dict:
@@ -60,7 +65,7 @@ def _answer(question: str, hits: list[dict]) -> dict:
 
 def evaluate(store, reranker, dataset: list[dict], k: int = 5, llm: bool = False) -> tuple[dict, list]:
     chunks = store._project_bm25(PROJECT)[1]
-    fns = methods(store, reranker, k)
+    fns = methods(store, reranker, k, llm)
     for fn in fns.values():
         fn("warm up")  # model loading and the BM25 build are not query latency
     rows = []
@@ -135,7 +140,7 @@ def main():
 
     import torch
 
-    from ..retrieval.models import BGEEmbedder, BGEReranker
+    from ..retrieval.models import BGEEmbedder, BGEReranker, _embedder
     from ..retrieval.store import Store
 
     store, reranker = Store(BGEEmbedder(), path=":memory:"), BGEReranker()
@@ -146,7 +151,9 @@ def main():
                "no_answer_questions": sum(not d.get("answerable", True) for d in dataset), "chunks": len(store._project_bm25(PROJECT)[1]),
                "chunk_words": args.chunk_tokens, "embed_model": config.EMBED_MODEL,
                "rerank_model": config.RERANK_MODEL,
-               "device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
+               # the device the models actually ran on (RF_DEVICE=cpu keeps them off a GPU that exists)
+               "device": torch.cuda.get_device_name(0) if _embedder().device.type == "cuda" else "cpu",
+               "prompt_version": prompts.VERSION,
                "date": time.strftime("%Y-%m-%d"), "results": summary}
     print(json.dumps(results, indent=2))
     if args.out:

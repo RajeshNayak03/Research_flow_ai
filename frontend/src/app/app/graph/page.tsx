@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import type { Core } from "cytoscape";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, Maximize, Minus, Network, Plus } from "lucide-react";
@@ -19,6 +20,8 @@ const STYLE: Record<NodeType, { color: string; shape: string }> = {
   finding: { color: "#92400e", shape: "hexagon" },
 };
 const styleOf = (t: string) => STYLE[t as NodeType] ?? STYLE.concept;
+
+const Graph3D = dynamic(() => import("@/components/Graph3D"), { ssr: false, loading: () => <StateView state="loading" /> });
 
 type Sel = { kind: "node"; id: string } | { kind: "edge"; id: string } | null;
 
@@ -42,7 +45,7 @@ export default function GraphPage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["graph", pid] }),
     onError: (e) => show((e as Error).message),
   });
-  const [view, setView] = useState<"graph" | "list">("graph");
+  const [view, setView] = useState<"graph" | "3d" | "list">("graph");
   const [types, setTypes] = useState<NodeType[]>([...TYPES]);
   const [q, setQ] = useState("");
   const [sel, setSel] = useState<Sel>(null);
@@ -134,7 +137,7 @@ export default function GraphPage() {
             ))}
           </fieldset>
         </div>
-        <Tabs label="Graph view" value={view} onChange={setView} tabs={[{ id: "graph", label: "Graph" }, { id: "list", label: "Accessible list" }]} />
+        <Tabs label="Graph view" value={view} onChange={setView} tabs={[{ id: "graph", label: "Graph" }, { id: "3d", label: "3D" }, { id: "list", label: "Accessible list" }]} />
         <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_320px]">
           {view === "graph" ? (
             <Card className="relative p-0">
@@ -144,6 +147,14 @@ export default function GraphPage() {
                 <Button variant="secondary" aria-label="Zoom out" onClick={() => cy.current?.zoom(cy.current.zoom() / 1.2)}><Minus className="size-4" /></Button>
                 <Button variant="secondary" aria-label="Reset view" onClick={() => cy.current?.fit(undefined, 30)}><Maximize className="size-4" /></Button>
               </div>
+            </Card>
+          ) : view === "3d" ? (
+            <Card className="relative h-[520px] p-0" role="img" aria-label="3D knowledge graph. Drag to rotate, scroll to zoom. Use the Accessible list tab for the same information as text.">
+              <Graph3D entities={entities.filter((n) => types.includes(n.type as NodeType))}
+                relations={relations.filter((r) => types.includes(byId.get(r.source)?.type as NodeType) && types.includes(byId.get(r.target)?.type as NodeType))}
+                color={(t) => styleOf(t).color} selected={sel?.kind === "node" ? sel.id : null}
+                dimmed={(id) => !!q && !name(id).toLowerCase().includes(q.toLowerCase())} onSelect={(id) => setSel({ kind: "node", id })} />
+              <p className="pointer-events-none absolute bottom-2 left-3 text-xs text-muted">Drag to rotate · scroll to zoom · click a node for details</p>
             </Card>
           ) : (
             <Card className="overflow-x-auto p-0">

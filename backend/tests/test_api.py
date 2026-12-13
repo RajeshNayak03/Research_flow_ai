@@ -93,6 +93,7 @@ def test_quick_without_documents_uses_gemini_then_falls_back(client, fake):
     fake.lite.fail.add(gw_config.CLOUD_MODEL)
     done = dict(events(client.post("/api/v1/chat", json={"project_id": pid, "message": "What is RAG?"}).text))["job.completed"]
     assert done["provider"] == "local" and done["fallback"] is True
+    assert client.get("/api/v1/usage").json()["gemini"]["requests_today"] == 1  # the failed Gemini call isn't counted
 
 
 def test_all_models_down_reports_failure(client, fake):
@@ -323,12 +324,12 @@ def test_academic_research_needs_no_uploads_and_cites_fetched_papers(client, fak
     pid = project(client)
     run = client.post("/api/v1/research", json={"project_id": pid, "question": ASK, "mode": "academic",
                                                 "filters": {"year_from": 2015}}).json()
-    assert run["options"]["providers"] == ["openalex", "crossref", "arxiv", "semantic_scholar"]
+    assert run["options"]["providers"] == ["openalex", "crossref", "arxiv", "semantic_scholar", "pubmed"]
     wait_status(client, run["id"], "awaiting_approval")
     client.post(f"/api/v1/research/{run['id']}/approve", json={"subquestions": []})
     done = wait_status(client, run["id"], "completed", "failed")
     assert done["status"] == "completed", done["error"]
-    assert calls[0] == {"query": ASK, "providers": ["openalex", "crossref", "arxiv", "semantic_scholar"]}
+    assert calls[0] == {"query": ASK, "providers": ["openalex", "crossref", "arxiv", "semantic_scholar", "pubmed"]}
 
     docs = client.get(f"/api/v1/projects/{pid}/documents").json()["items"]
     assert [d["filename"] for d in docs] == ["Self attention in transformers explained"]  # 2009 preprint filtered out
@@ -534,3 +535,123 @@ def test_scanned_pdf_is_ocrd_and_low_confidence_is_flagged(client, monkeypatch):
     assert client.get(f"/api/v1/documents/{did}/pages/1").json()["ocr_confidence"] == 62.0
     r = client.post("/api/v1/chat", json={"project_id": pid, "message": ASK, "mode": "document"})
     assert dict(events(r.text))["job.completed"]["citations"][0]["ocr_confidence"] == 62.0
+
+
+def test_login_locks_after_five_wrong_passwords(client):
+    from app import main
+    main._failed_logins.clear()
+    signup(client)
+    client.post("/api/v1/auth/logout")
+    bad = {"email": "a@x.com", "password": "wrong-pass"}
+    assert [client.post("/api/v1/auth/login", json=bad).status_code for _ in range(6)] == [401] * 5 + [429]
+    assert client.post("/api/v1/auth/login", json={"email": "a@x.com", "password": "password123"}).status_code == 429
+    main._failed_logins.clear()
+    assert client.post("/api/v1/auth/login", json={"email": "a@x.com", "password": "password123"}).status_code == 200
+
+
+def test_add_url_indexes_web_page_and_pdf(client, monkeypatch):
+    from ai_engine import discovery
+    html = ("<html><head><title>Attention notes</title><script>alert(1)</script></head><body><nav>Home About</nav>"
+            "<p>" + "Transformers rely on self attention to model tokens. " * 8 + "</p></body></html>")
+    pages = {"https://ex.org/notes": (html.encode(), "text/html; charset=utf-8"), "https://ex.org/a/paper.pdf": (PDF, "application/pdf"),
+             "https://ex.org/empty": (b"<p>Sign in</p>", "text/html")}
+    monkeypatch.setattr(discovery, "fetch", lambda url, max_bytes=0: pages[url])
+    signup(client)
+    pid = project(client)
+    web = client.post(f"/api/v1/projects/{pid}/documents/url", json={"url": "https://ex.org/notes"}).json()
+    assert web["filename"] == "Attention notes" and web["source"]["url"] == "https://ex.org/notes"
+    pdf = client.post(f"/api/v1/projects/{pid}/documents/url", json={"url": "https://ex.org/a/paper.pdf"}).json()
+    assert pdf["filename"] == "paper.pdf"
+    docs = {d["id"]: d for d in client.get(f"/api/v1/projects/{pid}/documents").json()["items"]}
+    assert docs[web["id"]]["status"] == docs[pdf["id"]]["status"] == "ready"
+    assert client.post(f"/api/v1/projects/{pid}/documents/url", json={"url": "https://ex.org/notes"}).json()["duplicate"] is True
+    assert client.post(f"/api/v1/projects/{pid}/documents/url", json={"url": "https://ex.org/empty"}).status_code == 422
+
+
+def test_add_url_refuses_private_hosts(client):
+    signup(client)
+    pid = project(client)
+    r = client.post(f"/api/v1/projects/{pid}/documents/url", json={"url": "http://127.0.0.1:8000/api/v1/me"})
+    assert r.status_code == 422 and "public" in r.json()["detail"]
+
+
+def test_html_text_drops_scripts_and_navigation():
+    from ai_engine import discovery
+    title, text = discovery.html_text("<title> A  page </title><nav>Menu</nav><script>x()</script><h1>Head</h1><p>Body text</p>")
+    assert title == "A page" and text == "Head\nBody text"
+
+
+def test_account_export_and_delete_remove_everything(client):
+    from app import config, db as dbm
+    from app.db import Document, Project, User
+    signup(client)
+    pid = project(client)
+    did = upload(client, pid).json()["id"]
+    client.post(f"/api/v1/projects/{pid}/datasets", files={"file": ("d.csv", b"a,b\n1,2\n3,4\n")})
+    dump = client.get("/api/v1/me/export").json()
+    assert dump["user"]["email"] == "a@x.com"
+    assert [d["id"] for d in dump["projects"][0]["documents"]] == [did] and dump["projects"][0]["datasets"][0]["filename"] == "d.csv"
+    files = [f for f in (config.DATA_DIR / "uploads").iterdir()] + [f for f in (config.DATA_DIR / "datasets").iterdir()]
+    assert len(files) == 2
+    assert client.post("/api/v1/me/delete", json={"password": "wrong-pass"}).status_code == 403
+    assert client.post("/api/v1/me/delete", json={"password": "password123"}).status_code == 204
+    assert client.get("/api/v1/me").status_code == 401
+    assert not any(f.exists() for f in files)
+    with dbm.SessionLocal() as s:
+        assert s.query(User).count() == s.query(Project).count() == s.query(Document).count() == 0
+    assert client.post("/api/v1/auth/login", json={"email": "a@x.com", "password": "password123"}).status_code == 401
+
+
+def test_year_filters_limit_the_projects_own_sources(client):
+    from app import db as dbm, main
+    from app.db import Document
+    signup(client)
+    pid = project(client)
+    uid = client.get("/api/v1/me").json()["id"]
+    with dbm.SessionLocal() as s:
+        docs = [Document(project_id=pid, user_id=uid, filename=n, kind="paper", size=1, sha256=n, source=src)
+                for n, src in [("old", {"year": 2009}), ("new", {"year": 2021}), ("upload", None)]]
+        s.add_all(docs); s.commit()
+        ids = {d.filename: d.id for d in docs}
+    assert main._in_years(pid, None, {}) is None
+    assert sorted(main._in_years(pid, None, {"year_from": 2015})) == sorted([ids["new"], ids["upload"]])
+    assert main._in_years(pid, [ids["old"], ids["new"]], {"year_to": 2010}) == [ids["old"]]
+
+
+def test_evaluation_results_are_listed_without_rows(client):
+    assert client.get("/api/v1/evaluation").status_code == 401
+    signup(client)
+    out = client.get("/api/v1/evaluation").json()
+    assert out["items"] and len(out["prompt_version"]) == 10
+    assert all("rows" not in r and r["kind"] in ("retrieval", "answers", "scifact") for r in out["items"])
+    assert {r["kind"] for r in out["items"]} >= {"retrieval", "answers"}
+
+
+def test_sql_over_datasets_is_read_only_and_bounded(client, fake):
+    from app import analysis
+
+    signup(client)
+    pid = project(client)
+    assert client.post(f"/api/v1/projects/{pid}/sql", json={"query": "select 1"}).status_code == 409
+    client.post(f"/api/v1/projects/{pid}/datasets", files={"file": ("Sales 2024.csv", b"region,amount\nN,10\nS,20\nN,5\n")})
+    client.post(f"/api/v1/projects/{pid}/datasets", files={"file": ("regions.csv", b"region,name\nN,North\nS,South\n")})
+    sql = lambda q: client.post(f"/api/v1/projects/{pid}/sql", json={"query": q}).json()  # noqa: E731
+    r = sql('SELECT r.name, SUM(s.amount) AS total FROM sales_2024 s JOIN regions r USING (region) GROUP BY r.name ORDER BY 1')
+    assert r["error"] is None and r["columns"] == ["name", "total"] and r["rows"] == [["North", 15], ["South", 20]]
+    assert r["tables"] == {"sales_2024": "Sales 2024.csv", "regions": "regions.csv"}
+    for bad in ("DELETE FROM regions", "SELECT 1; DROP TABLE regions", "ATTACH DATABASE '/tmp/x.db' AS x",
+                "WITH x AS (SELECT 1) SELECT * FROM pragma_table_info('regions')", "SELECT load_extension('x')"):
+        assert sql(bad)["error"], bad
+    assert sql("SELECT ';' AS semi")["rows"] == [[";"]]  # a semicolon inside a string is not a second statement
+    slow = sql("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c) SELECT count(*) FROM c")
+    assert "too long" in slow["error"]
+    many = sql(f"WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c LIMIT {analysis.SQL_MAX_ROWS + 5}) SELECT n FROM c")
+    assert many["truncated"] and len(many["rows"]) == analysis.SQL_MAX_ROWS
+
+    fake.model.answer_text = "```sql\nSELECT COUNT(*) AS n FROM regions\n```"
+    r = client.post(f"/api/v1/projects/{pid}/sql", json={"question": "How many regions are there?"}).json()
+    assert r["query"] == "SELECT COUNT(*) AS n FROM regions" and r["rows"] == [[2]] and r["model"]
+    prompt = fake.model.calls[-1]
+    assert prompt["route"] == ["local"]  # dataset schemas stay local in a private project
+    signup(client, "b@x.com")
+    assert client.post(f"/api/v1/projects/{pid}/sql", json={"query": "select 1"}).status_code == 404

@@ -5,7 +5,7 @@ import { Suspense, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Link2, Paperclip, Plus, X } from "lucide-react";
 import { Badge, Button, Card, Field, PageHeader, cx, inputCls } from "@/components/ui";
-import { ACADEMIC_PROVIDERS, getDocuments, parseDomains, getProjects, routeQuestion, startResearch, uploadDocument, type Provider, type RouteResult, type RunBudget, type RunMode, type SourceFilters } from "@/lib/api";
+import { ACADEMIC_PROVIDERS, getDocuments, parseDomains, getProjects, routeQuestion, startResearch, uploadDocument, addDocumentUrl, type Provider, type RouteResult, type RunBudget, type RunMode, type SourceFilters } from "@/lib/api";
 import { runSession } from "@/components/ResearchRun";
 import { pickResult, type ModeId } from "@/lib/mock-data";
 import { MODES, modeById } from "@/lib/modes";
@@ -13,7 +13,7 @@ import { STYLES } from "@/lib/citations";
 import { useApp, type ResearchFilters } from "@/lib/store";
 
 // Source code files are accepted for technical research (same list as ai_engine CODE_EXT).
-const ACCEPT = ".pdf,.docx,.txt,.md,.py,.js,.jsx,.ts,.tsx,.java,.go,.rs,.c,.h,.cpp,.hpp,.cs,.rb,.php,.kt,.swift,.scala,.sql,.sh,.json,.yaml,.yml,.toml,.ipynb";
+const ACCEPT = ".pdf,.docx,.pptx,.txt,.md,.py,.js,.jsx,.ts,.tsx,.java,.go,.rs,.c,.h,.cpp,.hpp,.cs,.rb,.php,.kt,.swift,.scala,.sql,.sh,.json,.yaml,.yml,.toml,.ipynb";
 const ROUTED: Record<RouteResult["mode"], ModeId> = { quick: "quick", document: "document", deep: "deep", academic: "academic",
   comparative: "comparative", technical: "technical", fact_check: "factcheck", data: "data" };
 const MAX_MB = 25; // same limit the backend enforces
@@ -104,6 +104,10 @@ function Composer() {
       try { uploaded.push((await uploadDocument(projectId, x.file)).doc.id); }
       catch (err) { setSubmitting(false); return setError(`${x.name}: ${(err as Error).message}`); }
     }
+    for (const u of urls) {
+      try { uploaded.push((await addDocumentUrl(projectId, u)).doc.id); }
+      catch (err) { setSubmitting(false); return setError(`${u}: ${(err as Error).message}`); }
+    }
     if (agentMode) { // real agent: the server proposes the plan, saves the run, and waits for approval
       const providers: Provider[] = [...(papers || mode === "academic" ? ACADEMIC_PROVIDERS : []), ...(web && mode !== "academic" ? ["web" as const] : [])];
       const year = (d: string) => (d ? Number(d.slice(0, 4)) : undefined);
@@ -190,7 +194,7 @@ function Composer() {
               <div className="flex flex-col gap-1 text-sm">
                 <label className="flex min-h-10 items-center gap-3 rounded-lg px-2 hover:bg-surface-2">
                   <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={papers || mode === "academic"} disabled={mode === "academic"} onChange={(e) => setPapers(e.target.checked)} />
-                  Papers: OpenAlex, arXiv, Crossref, Semantic Scholar <span className="text-muted">(open-access full text when available, otherwise abstracts)</span></label>
+                  Papers: OpenAlex, arXiv, Crossref, Semantic Scholar, PubMed <span className="text-muted">(open-access full text when available, otherwise abstracts)</span></label>
                 {mode !== "academic" && (
                   <label className="flex min-h-10 items-center gap-3 rounded-lg px-2 hover:bg-surface-2">
                     <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={web} onChange={(e) => setWeb(e.target.checked)} />
@@ -217,7 +221,7 @@ function Composer() {
               <p className="mb-2 text-sm font-medium">Upload files</p>
               <label className="flex min-h-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-line px-3 text-center text-sm text-muted hover:border-primary/50 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent">
                 <Paperclip className="size-5" /> Choose files or drop them here
-                <span className="text-xs">PDF, DOCX, TXT, source code · up to {MAX_MB} MB · added to the project</span>
+                <span className="text-xs">PDF, DOCX, PPTX, TXT, source code · up to {MAX_MB} MB · added to the project</span>
                 <input type="file" multiple accept={ACCEPT} className="sr-only" onChange={(e) => addFiles(e.target.files)} />
               </label>
               <ul className="mt-2 flex flex-col gap-1 text-sm">
@@ -231,7 +235,7 @@ function Composer() {
               </ul>
             </div>
             <div>
-              <p className="mb-2 text-sm font-medium">Add URLs <span className="font-normal text-muted">(fetched from Phase 3)</span></p>
+              <p className="mb-2 text-sm font-medium">Add URLs <span className="font-normal text-muted">(web pages or PDFs, added to the project)</span></p>
               <div className="flex gap-2">
                 <label className="sr-only" htmlFor="url-in">URL</label>
                 <input id="url-in" className={cx(inputCls, "flex-1")} placeholder="https://…" value={urlDraft} onChange={(e) => setUrlDraft(e.target.value)}

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Download, Loader2, ShieldCheck } from "lucide-react";
 import { Badge, Button, Card, PageHeader, StateView, Toast, cx, inputCls } from "@/components/ui";
-import { checkRetractions, getProjects, getReferences, referencesExportUrl, type Reference } from "@/lib/api";
+import { checkRetractions, getProjects, getReferences, referencesExportUrl, type Reference, REF_STYLES, type RefStyle } from "@/lib/api";
 import { useToast } from "@/lib/use-toast";
 
 const TYPE: Record<string, string> = { paper: "Paper", web: "Web", pdf: "Upload", docx: "Upload", txt: "Upload" };
@@ -15,7 +15,7 @@ export default function Citations() {
   const projects = useQuery({ queryKey: ["projects"], queryFn: getProjects });
   const [chosen, setChosen] = useState("");
   const pid = chosen || projects.data?.[0]?.id || "";
-  const [style, setStyle] = useState<"apa" | "ieee">("apa");
+  const [style, setStyle] = useState<RefStyle>("apa");
   const [q, setQ] = useState("");
   const [toast, show] = useToast();
   const qc = useQueryClient();
@@ -50,7 +50,7 @@ export default function Citations() {
           <select className={inputCls} value={pid} onChange={(e) => setChosen(e.target.value)}>{projects.data?.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
         <label className="flex flex-1 flex-col gap-1 text-sm"><span className="font-medium">Search</span><input className={inputCls} value={q} onChange={(e) => setQ(e.target.value)} /></label>
         <label className="flex flex-col gap-1 text-sm"><span className="font-medium">Style</span>
-          <select className={inputCls} value={style} onChange={(e) => setStyle(e.target.value as "apa" | "ieee")}><option value="apa">APA 7</option><option value="ieee">IEEE</option></select></label>
+          <select className={inputCls} value={style} onChange={(e) => setStyle(e.target.value as RefStyle)}>{REF_STYLES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
       </div>
       {refs.isLoading ? <StateView state="loading" /> : list.length === 0 ? (
         <Card className="text-sm text-muted">{refs.data?.length ? "No reference matches your search." : "No processed sources in this project yet."}</Card>

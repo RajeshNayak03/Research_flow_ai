@@ -1,4 +1,4 @@
-"""OpenAlex, Crossref, arXiv, Semantic Scholar and DuckDuckGo web search. All free, no key needed.
+"""OpenAlex, Crossref, arXiv, Semantic Scholar, PubMed and DuckDuckGo web search. All free, no key needed.
 
 Every function returns a list of records:
 {title, authors, year, doi, url, abstract, venue, source, is_preprint, citations, pdf_url, peer_reviewed, license}
@@ -22,7 +22,7 @@ TIMEOUT = 20
 
 
 # Minimum seconds between calls per host: arXiv asks for 3 s; the Semantic Scholar public pool is ~1 rps shared.
-_GAP = {"export.arxiv.org": 3.0, "api.semanticscholar.org": 1.1, "api.openalex.org": 0.15, "api.crossref.org": 0.1}
+_GAP = {"eutils.ncbi.nlm.nih.gov": 0.34, "export.arxiv.org": 3.0, "api.semanticscholar.org": 1.1, "api.openalex.org": 0.15, "api.crossref.org": 0.1}
 _last: dict[str, float] = {}
 _gap_lock = threading.Lock()
 
@@ -160,6 +160,37 @@ def semantic_scholar(query: str, limit: int = 10) -> list[dict]:
     return out
 
 
+_EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
+
+
+def pubmed(query: str, limit: int = 10) -> list[dict]:
+    """PubMed via NCBI E-utilities (no key needed at 3 requests/s): search ids, then fetch title, abstract, authors,
+    year, journal and DOI. Indexed journal articles count as peer reviewed; PubMed Central copies get a link."""
+    ids = _get(f"{_EUTILS}/esearch.fcgi", db="pubmed", term=query, retmax=limit, sort="relevance", retmode="json").json()
+    ids = ids.get("esearchresult", {}).get("idlist", [])
+    if not ids:
+        return []
+    root = ET.fromstring(_get(f"{_EUTILS}/efetch.fcgi", db="pubmed", id=",".join(ids), retmode="xml").text)
+    out = []
+    for a in root.findall(".//PubmedArticle"):
+        art = a.find(".//Article")
+        if art is None:
+            continue
+        text = lambda el: re.sub(r"\s+", " ", "".join(el.itertext())).strip() if el is not None else ""  # noqa: E731
+        ids_ = {i.get("IdType"): (i.text or "").strip() for i in a.findall(".//PubmedData/ArticleIdList/ArticleId")}
+        year = a.findtext(".//JournalIssue/PubDate/Year") or (a.findtext(".//JournalIssue/PubDate/MedlineDate") or "")[:4]
+        authors = [f"{x.findtext('ForeName') or x.findtext('Initials') or ''} {x.findtext('LastName') or ''}".strip()
+                   for x in art.findall(".//AuthorList/Author") if x.findtext("LastName")]
+        abstract = " ".join(text(t) for t in art.findall(".//Abstract/AbstractText")) or None
+        types = {text(t) for t in art.findall(".//PublicationTypeList/PublicationType")}
+        out.append(_rec("pubmed", text(art.find("ArticleTitle")), authors, int(year) if year.isdigit() else None,
+                        ids_.get("doi"), f"https://pubmed.ncbi.nlm.nih.gov/{ids_.get('pubmed', '')}/", abstract,
+                        text(art.find(".//Journal/Title")) or None, "Preprint" in types,
+                        peer_reviewed=None if "Preprint" in types else True,
+                        pdf_url=f"https://www.ncbi.nlm.nih.gov/pmc/articles/{ids_['pmc']}/pdf/" if ids_.get("pmc") else None))
+    return out
+
+
 def web(query: str, limit: int = 10) -> list[dict]:
     """General web results via DuckDuckGo (pip install ddgs). Unofficial and rate-limited: fine for a
     personal project, not for production."""
@@ -170,7 +201,7 @@ def web(query: str, limit: int = 10) -> list[dict]:
 
 
 PROVIDERS = {"openalex": openalex, "crossref": crossref, "arxiv": arxiv,
-             "semantic_scholar": semantic_scholar, "web": web}
+             "semantic_scholar": semantic_scholar, "pubmed": pubmed, "web": web}
 
 
 def _key(r: dict) -> str:

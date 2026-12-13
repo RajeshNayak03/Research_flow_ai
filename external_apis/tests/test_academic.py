@@ -119,3 +119,34 @@ def test_updates_merge_work_and_notices_from_both_sources(monkeypatch):
         ("correction", "publisher", "10.1/fix")]
     assert got[0]["date"] == "2023-04-22"
     assert calls[1][1]["filter"] == "updates:10.1/orig"
+
+
+PUBMED_IDS = {"esearchresult": {"idlist": ["111", "222"]}}
+PUBMED_XML = """<PubmedArticleSet>
+<PubmedArticle><MedlineCitation><PMID>111</PMID><Article><Journal><JournalIssue><PubDate><Year>2021</Year></PubDate></JournalIssue>
+<Title>The Lancet</Title></Journal><ArticleTitle>Statins and <i>stroke</i> risk</ArticleTitle>
+<Abstract><AbstractText Label="BACKGROUND">Statins lower LDL.</AbstractText><AbstractText Label="RESULTS">Stroke fell 20%.</AbstractText></Abstract>
+<AuthorList><Author><LastName>Smith</LastName><ForeName>Jane</ForeName></Author><Author><CollectiveName>Group</CollectiveName></Author></AuthorList>
+<PublicationTypeList><PublicationType>Journal Article</PublicationType></PublicationTypeList></Article></MedlineCitation>
+<PubmedData><ArticleIdList><ArticleId IdType="pubmed">111</ArticleId><ArticleId IdType="doi">10.1016/X.1</ArticleId>
+<ArticleId IdType="pmc">PMC123</ArticleId></ArticleIdList></PubmedData></PubmedArticle>
+<PubmedArticle><MedlineCitation><Article><Journal><JournalIssue><PubDate><MedlineDate>2019 Jan-Feb</MedlineDate></PubDate></JournalIssue>
+<Title>medRxiv</Title></Journal><ArticleTitle>A preprint</ArticleTitle>
+<PublicationTypeList><PublicationType>Preprint</PublicationType></PublicationTypeList></Article></MedlineCitation>
+<PubmedData><ArticleIdList><ArticleId IdType="pubmed">222</ArticleId></ArticleIdList></PubmedData></PubmedArticle>
+</PubmedArticleSet>"""
+
+
+def test_pubmed_parses_efetch_records(monkeypatch):
+    def get(url, params=None, **kw):
+        if "esearch" in url:
+            return NS(json=lambda: PUBMED_IDS, raise_for_status=lambda: None, status_code=200, headers={})
+        assert params["id"] == "111,222"
+        return NS(text=PUBMED_XML, raise_for_status=lambda: None, status_code=200, headers={})
+    monkeypatch.setattr(httpx, "get", get)
+    a, b = academic.pubmed("statins stroke", 2)
+    assert a["title"] == "Statins and stroke risk" and a["year"] == 2021 and a["doi"] == "10.1016/x.1"
+    assert a["authors"] == ["Jane Smith"] and a["abstract"] == "Statins lower LDL. Stroke fell 20%."
+    assert a["venue"] == "The Lancet" and a["peer_reviewed"] is True and a["url"] == "https://pubmed.ncbi.nlm.nih.gov/111/"
+    assert a["pdf_url"] == "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC123/pdf/"
+    assert b["year"] == 2019 and b["is_preprint"] is True and b["peer_reviewed"] is False and b["doi"] is None

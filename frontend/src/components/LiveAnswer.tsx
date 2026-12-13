@@ -2,11 +2,12 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { Cloud, Copy, Cpu, Loader2, RotateCcw, Square } from "lucide-react";
+import { Cloud, Copy, Cpu, Loader2, Pencil, RotateCcw, Square } from "lucide-react";
 import { Badge, Button, Card, StateView, Toast, cx, inputCls } from "@/components/ui";
 import { LOW_OCR, chat, getDocuments, type ChatResult, type Citation, type FactVerdict, type Verdict } from "@/lib/api";
 import { useApp, type Session } from "@/lib/store";
 import { useToast } from "@/lib/use-toast";
+import { BookmarkButton, FeedbackBar } from "@/components/Workspace";
 
 type Meta = Pick<ChatResult, "provider" | "model" | "fallback" | "fallback_reason">;
 
@@ -69,14 +70,17 @@ export function LiveAnswer({ session }: { session: Session }) {
         </Card>
       )}
       {(r?.standalone || rewritten) && <p className="text-sm text-muted">Understood with the earlier conversation as: “{r?.standalone || rewritten}”</p>}
-      <ResultView r={r} body={r?.answer ?? text} meta={r ?? meta} question={session.question} projectId={session.projectId} />
+      <ResultView r={r} body={r?.answer ?? text} meta={r ?? meta} question={session.question} projectId={session.projectId}
+        feedback={r?.message_id ? { target_type: "message", target_id: r.message_id } : undefined} />
       {r && <FollowUp session={session} />}
     </div>
   );
 }
 
 /** A finished (or streaming) answer: text with citation buttons, claim checks, limitations and sources. */
-export function ResultView({ r, body, meta, question, projectId }: { r?: ChatResult | null; body: string; meta: Meta | null; question: string; projectId: string }) {
+/** edit: research reports only; lets the user change or remove a claim (it is then re-checked on request). */
+export function ResultView({ r, body, meta, question, projectId, feedback, edit }: { r?: ChatResult | null; body: string; meta: Meta | null; question: string; projectId: string;
+  feedback?: { target_type: "message" | "run"; target_id: string }; edit?: { busy: boolean; save: (i: number, text: string) => void } }) {
   const [active, setActive] = useState<number | null>(null);
   const [toast, show] = useToast();
   const m = meta;
@@ -105,6 +109,7 @@ export function ResultView({ r, body, meta, question, projectId }: { r?: ChatRes
               {r.status === "uncited" && <span className="text-sm text-warn">The model gave no valid citation, so this answer is not grounded in your documents.</span>}
               {r.status === "general" && <span className="text-sm text-muted">No documents in this project yet: general answer without sources.</span>}
               {r.status === "partial" && <span className="text-sm text-warn">Some claims could not be verified; see the claim checks below.</span>}
+              {feedback && <FeedbackBar target={feedback} />}
             </div>
           )}
         </Card>
@@ -176,12 +181,7 @@ export function ResultView({ r, body, meta, question, projectId }: { r?: ChatRes
         <Card className="p-0">
           <h2 className="border-b border-line px-4 py-3 font-semibold">Claim checks ({r.claims.filter((c) => c.verdict === "supported").length} of {r.claims.length} supported)</h2>
           <ul className="divide-y divide-line">
-            {r.claims.map((c, i) => (
-              <li key={i} className="flex flex-col gap-1 p-4 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-                <span className="min-w-0"><span className="block">{c.text.replace(/\[\d+\]/g, "")}</span>{c.reason && <span className="block text-xs text-muted">{c.reason}</span>}</span>
-                <Badge className={cx("shrink-0 capitalize", VERDICT[c.verdict])}>{c.verdict}</Badge>
-              </li>
-            ))}
+            {r.claims.map((c, i) => <ClaimRow key={`${i}-${c.text}`} c={c} i={i} edit={edit} />)}
           </ul>
         </Card>
       )}
@@ -202,6 +202,32 @@ export function ResultView({ r, body, meta, question, projectId }: { r?: ChatRes
   );
 }
 
+function ClaimRow({ c, i, edit }: { c: ChatResult["claims"][number]; i: number; edit?: { busy: boolean; save: (i: number, text: string) => void } }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  if (draft !== null) return (
+    <li className="flex flex-col gap-2 p-4">
+      <label className="text-xs text-muted" htmlFor={`claim-${i}`}>Edit the claim. Keep [n] to cite a source of this report; other numbers are removed.</label>
+      <textarea id={`claim-${i}`} className={cx(inputCls, "min-h-20")} value={draft} onChange={(e) => setDraft(e.target.value)} />
+      <div className="flex flex-wrap gap-2">
+        <Button disabled={edit!.busy || !draft.trim()} onClick={() => { edit!.save(i, draft); setDraft(null); }}>Save</Button>
+        <Button variant="ghost" onClick={() => setDraft(null)}>Cancel</Button>
+        <Button variant="ghost" className="ml-auto text-danger" disabled={edit!.busy} onClick={() => { edit!.save(i, ""); setDraft(null); }}>Remove claim</Button>
+      </div>
+    </li>
+  );
+  return (
+    <li className="flex flex-col gap-1 p-4 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+      <span className="min-w-0"><span className="block">{c.text.replace(/\[\d+\]/g, "")}</span>{c.reason && <span className="block text-xs text-muted">{c.reason}</span>}
+        {c.independent_sources != null && c.citations.length > 0 && <span className="block text-xs text-muted">
+          {c.independent_sources === 1 ? "1 independent source" : `${c.independent_sources} independent sources`}</span>}</span>
+      <span className="flex shrink-0 items-center gap-1">
+        <Badge className={cx("capitalize", VERDICT[c.verdict])}>{c.verdict === "edited" ? "Edited, not checked" : c.verdict}</Badge>
+        {edit && <button onClick={() => setDraft(c.text)} className="grid size-8 place-items-center rounded-lg text-muted hover:bg-surface-2" aria-label={`Edit claim ${i + 1}`}><Pencil className="size-4" /></button>}
+      </span>
+    </li>
+  );
+}
+
 function Cite({ n, onClick }: { n: number; onClick: (n: number) => void }) {
   return <button onClick={() => onClick(n)} aria-label={`Show source ${n}`} className="grid h-6 min-w-6 shrink-0 place-items-center rounded bg-highlight px-1 text-xs font-semibold text-primary hover:bg-primary hover:text-primary-ink">{n}</button>;
 }
@@ -212,7 +238,7 @@ const FACT: Record<FactVerdict, string> = {
 
 const VERDICT: Record<Verdict, string> = {
   supported: "border-success/50 text-success", partial: "border-warn/50 text-warn", contradicted: "border-danger/50 text-danger",
-  unsupported: "border-danger/50 text-danger", unverified: "text-muted",
+  unsupported: "border-danger/50 text-danger", unverified: "text-muted", edited: "border-warn/50 text-warn",
 };
 
 function ModelBadge({ meta }: { meta: Meta }) {
@@ -236,9 +262,14 @@ function Source({ c, projectId, active, onFocus }: { c: Citation; projectId: str
         <p className="font-medium">{c.filename} <span className="font-normal text-muted">· page {c.page}</span>
           {c.ocr_confidence != null && <Badge className={cx("ml-2", c.ocr_confidence < LOW_OCR && "border-warn/50 text-warn")}
             title="Read from a scanned page with OCR; the wording may differ from the original">
-            OCR {Math.round(c.ocr_confidence)}%{c.ocr_confidence < LOW_OCR && " · check original"}</Badge>}</p>
+            OCR {Math.round(c.ocr_confidence)}%{c.ocr_confidence < LOW_OCR && " · check original"}</Badge>}
+          {c.credibility && <Badge className="ml-2" title={`Heuristic, not a measure of truth. ${Object.entries(c.credibility.parts).map(([k, v]) => `${k} ${v}`).join(", ")}`}>
+            Credibility {c.credibility.score}</Badge>}</p>
         <p className={cx("mt-1 text-sm text-ink-2", !active && "line-clamp-2")}>{c.passage}</p>
-        <Link href={`/app/projects/${projectId}/sources/${c.document_id}?page=${c.page}${c.char_start != null ? `&start=${c.char_start}&end=${c.char_end}` : ""}`} className="mt-1 inline-block text-sm text-primary underline">Open in document</Link>
+        <div className="mt-1 flex flex-wrap items-center gap-3">
+          <Link href={`/app/projects/${projectId}/sources/${c.document_id}?page=${c.page}${c.char_start != null ? `&start=${c.char_start}&end=${c.char_end}` : ""}`} className="text-sm text-primary underline">Open in document</Link>
+          <BookmarkButton projectId={projectId} target={{ type: "passage", document_id: c.document_id, page: c.page, char_start: c.char_start ?? undefined, char_end: c.char_end ?? undefined, text: c.passage }} />
+        </div>
       </div>
     </li>
   );

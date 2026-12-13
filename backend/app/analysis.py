@@ -8,6 +8,8 @@ test between chosen columns. Assumption checks are reported next to each test.
 import csv
 import json
 import math
+import re as _re
+import sqlite3
 from pathlib import Path
 
 import numpy as np
@@ -252,3 +254,70 @@ def numbers(result) -> set[str]:
                 out.update({f"{x * 100:.0f}", f"{x * 100:.1f}"})  # proportions written as percentages
     walk(result)
     return out
+
+
+# ---------- SQL over the project's datasets (workflow §11: "run Python/SQL in isolated resource-limited sandbox") ----------
+
+SQL_MAX_ROWS = 1000
+SQL_MAX_STEPS = 50_000_000  # SQLite VM instructions, roughly a few seconds; the query is stopped past it
+_ALLOWED = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE}
+
+
+def table_name(filename: str, taken: set[str]) -> str:
+    """sales 2024.csv -> sales_2024; unique within the query."""
+    base = _re.sub(r"\W+", "_", filename.rsplit(".", 1)[0].lower()).strip("_") or "data"
+    base = "t_" + base if base[0].isdigit() else base
+    name, n = base, 2
+    while name in taken:
+        name, n = f"{base}_{n}", n + 1
+    return name
+
+
+def run_sql(query: str, frames: dict[str, pd.DataFrame]) -> dict:
+    """Run one read-only SELECT over the datasets loaded as tables of a private in-memory SQLite database.
+    The authorizer allows only reading (no ATTACH, PRAGMA, writes or extensions), a step budget stops runaway
+    queries, and at most SQL_MAX_ROWS rows come back."""
+    q = query.strip().rstrip(";").strip()
+    if not q:
+        raise DataError("Write a SELECT query.")
+    if ";" in _re.sub(r"'(?:[^']|'')*'", "", q):
+        raise DataError("Run one statement at a time.")
+    if not _re.match(r"(?is)^(select|with)\b", q):
+        raise DataError("Only SELECT queries can run here; the datasets are read-only.")
+    con = sqlite3.connect(":memory:", check_same_thread=False)
+    try:
+        for name, df in frames.items():
+            df.to_sql(name, con, index=False)
+        con.set_authorizer(lambda action, *_: sqlite3.SQLITE_OK if action in _ALLOWED else sqlite3.SQLITE_DENY)
+        steps = {"n": 0}
+
+        def budget():
+            steps["n"] += 1
+            return 1 if steps["n"] * 10_000 > SQL_MAX_STEPS else 0  # non-zero aborts the query
+        con.set_progress_handler(budget, 10_000)
+        try:
+            cur = con.execute(q)
+            rows = cur.fetchmany(SQL_MAX_ROWS + 1)
+        except sqlite3.OperationalError as e:
+            msg = str(e)
+            if "interrupted" in msg:
+                raise DataError("The query took too long and was stopped. Add a WHERE clause or a LIMIT.") from e
+            if "not authorized" in msg:
+                raise DataError("Only reading the dataset tables is allowed.") from e
+            raise DataError(f"SQL error: {msg}") from e
+        except sqlite3.DatabaseError as e:
+            raise DataError(f"SQL error: {e}") from e
+        cols = [d[0] for d in cur.description or []]
+        return {"columns": cols, "rows": [[_cell(v) for v in r] for r in rows[:SQL_MAX_ROWS]],
+                "truncated": len(rows) > SQL_MAX_ROWS, "query": q}
+    finally:
+        con.close()
+
+
+def schema(frames: dict[str, pd.DataFrame]) -> str:
+    """Table and column names with SQLite types, for writing a query. No cell values."""
+    out = []
+    for name, df in frames.items():
+        cols = ", ".join(f'"{c}" {"REAL" if pd.api.types.is_numeric_dtype(df[c]) else "TEXT"}' for c in df.columns)
+        out.append(f"{name}({cols})")
+    return "\n".join(out)

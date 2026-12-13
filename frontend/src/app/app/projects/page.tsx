@@ -4,6 +4,7 @@ import { useSearchParams } from "next/navigation";
 import { Suspense } from "react";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useHydrated } from "@/lib/use-hydrated";
 import { FileText, FolderPlus, ScrollText, Sparkles, Trash2 } from "lucide-react";
 import { Button, ButtonLink, Card, Field, Modal, PageHeader, Skeleton, StateView, inputCls } from "@/components/ui";
 import { createProject, deleteProject, getProjects } from "@/lib/api";
@@ -11,6 +12,7 @@ import type { Project } from "@/lib/mock-data";
 
 function ProjectsInner() {
   const { data, isLoading } = useQuery({ queryKey: ["projects"], queryFn: getProjects });
+  const hydrated = useHydrated(); // the server never has the list; match its skeleton on the first client render
   const qc = useQueryClient();
   const refresh = () => qc.invalidateQueries({ queryKey: ["projects"] });
   const add = useMutation({ mutationFn: () => createProject(name.trim(), desc.trim()), onSuccess: () => { refresh(); setName(""); setDesc(""); setCreating(false); } });
@@ -43,7 +45,7 @@ function ProjectsInner() {
         </Card>
       )}
       <label className="mb-4 flex max-w-sm flex-col gap-1 text-sm"><span className="font-medium">Search projects</span><input className={inputCls} value={q} onChange={(e) => setQ(e.target.value)} /></label>
-      {isLoading ? <div className="grid gap-4 md:grid-cols-2"><Skeleton className="h-36" /><Skeleton className="h-36" /></div>
+      {isLoading || !hydrated ? <div className="grid gap-4 md:grid-cols-2"><Skeleton className="h-36" /><Skeleton className="h-36" /></div>
         : list.length === 0 ? <StateView state="empty" />
         : (
           <ul className="grid gap-4 md:grid-cols-2">

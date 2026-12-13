@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileUp, Link2, Trash2 } from "lucide-react";
 import { Badge, Button, Card, Modal, Skeleton, StateView, Toast, cx, inputCls } from "@/components/ui";
 import { DocStatus } from "@/components/DocStatus";
-import { LOW_OCR, deleteDocument, getDocuments, getProjects, uploadDocument, type RealDoc } from "@/lib/api";
+import { LOW_OCR, addDocumentUrl, deleteDocument, getDocuments, getProjects, uploadDocument, type RealDoc } from "@/lib/api";
 import type { DocStatus as S } from "@/lib/mock-data";
 import { useToast } from "@/lib/use-toast";
 
@@ -41,6 +41,21 @@ export function SourceLibrary({ projectId, initialQuery = "" }: { projectId?: st
     refresh();
   };
 
+  const [url, setUrl] = useState("");
+  const [fetching, setFetching] = useState(false);
+  const addUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!projectId || !url.trim()) return;
+    setFetching(true);
+    try {
+      const { doc, duplicate } = await addDocumentUrl(projectId, url.trim());
+      show(duplicate ? `${doc.title} is already in this project` : `${doc.title} fetched, processing…`);
+      setUrl("");
+    } catch (err) { show((err as Error).message); }
+    setFetching(false);
+    refresh();
+  };
+
   const remove = async (d: RealDoc) => {
     try { await deleteDocument(d.id); show("Source deleted"); } catch (e) { show((e as Error).message); }
     refresh();
@@ -61,12 +76,18 @@ export function SourceLibrary({ projectId, initialQuery = "" }: { projectId?: st
         {projectId ? <label className="flex min-h-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-line bg-surface px-4 text-center text-sm text-muted hover:border-primary/50 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--accent)]"
           onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); addFiles(e.dataTransfer.files); }}>
           <FileUp className="size-5" /> Drop files here or choose files
-          <span className="text-xs">PDF (scanned ones too, via OCR), DOCX, TXT, source code · up to 25 MB · text is indexed on your computer</span>
-          <input type="file" multiple accept=".pdf,.docx,.txt,.md,.py,.js,.jsx,.ts,.tsx,.java,.go,.rs,.c,.h,.cpp,.hpp,.cs,.rb,.php,.kt,.swift,.scala,.sql,.sh,.json,.yaml,.yml,.toml,.ipynb" className="sr-only" onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
+          <span className="text-xs">PDF (scanned ones too, via OCR), DOCX, PPTX, TXT, source code · up to 25 MB · text is indexed on your computer</span>
+          <input type="file" multiple accept=".pdf,.docx,.pptx,.txt,.md,.py,.js,.jsx,.ts,.tsx,.java,.go,.rs,.c,.h,.cpp,.hpp,.cs,.rb,.php,.kt,.swift,.scala,.sql,.sh,.json,.yaml,.yml,.toml,.ipynb" className="sr-only" onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
         </label> : <Card className="p-4 text-sm text-muted">Open a project to upload files into it.</Card>}
         <Card className="flex flex-col justify-center gap-2 p-4">
-          <p className="flex items-center gap-2 text-sm font-medium"><Link2 className="size-4" /> Import from URL</p>
-          <p className="text-xs text-muted">Arrives in Phase 3 with web search, behind a fetcher that blocks private-network addresses.</p>
+          <label htmlFor="url-import" className="flex items-center gap-2 text-sm font-medium"><Link2 className="size-4" /> Import from URL</label>
+          {projectId ? (
+            <form onSubmit={addUrl} className="flex gap-2">
+              <input id="url-import" type="url" className={cx(inputCls, "flex-1")} placeholder="https://…" value={url} onChange={(e) => setUrl(e.target.value)} />
+              <Button type="submit" variant="secondary" disabled={!url.trim() || fetching}>{fetching ? "Fetching…" : "Add"}</Button>
+            </form>
+          ) : <p className="text-xs text-muted">Open a project to add a link to it.</p>}
+          <p className="text-xs text-muted">A web page or PDF on a public site. Addresses on private networks are refused.</p>
         </Card>
       </div>
 
@@ -97,7 +118,7 @@ export function SourceLibrary({ projectId, initialQuery = "" }: { projectId?: st
               {visible.map((d) => (
                 <tr key={d.id} className="align-top">
                   <td className="px-4 py-3">
-                    <Link href={`/app/projects/${d.projectId}/sources/${d.id}`} className="font-medium hover:text-primary hover:underline">{d.title}</Link>
+                    <Link href={`/app/projects/${d.projectId}/sources/${d.id}`} className="font-medium hover:text-primary hover:underline">{d.title}</Link>{"version" in d && (d.version as number) > 1 && <span className="ml-2 text-xs text-muted">v{d.version as number}</span>}
                     <p className="text-xs text-muted">{d.pageCount > 0 && `${d.pageCount} pages · `}{d.sizeKb} KB</p>
                     {d.ocr && <p className={cx("mt-1 text-xs", d.ocr.mean_confidence < LOW_OCR ? "text-warn" : "text-muted")}>
                       Scanned: {d.ocr.pages.length} page{d.ocr.pages.length > 1 && "s"} read with OCR, {Math.round(d.ocr.mean_confidence)}% confidence

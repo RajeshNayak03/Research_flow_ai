@@ -1,14 +1,13 @@
 # ResearchFlow AI
 
 Evidence-grounded agentic AI research platform (personal portfolio project).
-**Status:** Phase 1 (frontend) complete; Phase 2 (backend, model gateway, basic RAG) in progress.
+**Status:** Phases 1 to 3 built and merged (frontend, backend, model gateway, RAG, research agent, literature review, knowledge graph, data analysis). Phase 4 (CI and Docker) is in review. What's still left against the workflow is listed in `changes/`.
 
 ## Folder layout
 
 ```text
 Research_flow_ai/   (local folder: research_/)
   README.md                  this file
-  CLAUDE.md                  MISSING — owner to supply (development rules)
   docs/                      all specification documents (.md); main workflow: docs/ResearchFlow_AI_WORKFLOW.md
     PROJECT_OVERVIEW.md
     ResearchFlow_AI_Master_Specification.md
@@ -18,7 +17,10 @@ Research_flow_ai/   (local folder: research_/)
       SYSTEM_REQUIREMENTS_PROMPT.md
       USER_REQUIREMENTS_PROMPT.md
   frontend/                  Next.js application (see frontend/README.md)
-  backend/                   Phase 2 FastAPI API (see backend/README.md; contract in docs/API_CONTRACT.md)
+  backend/                   FastAPI API (see backend/README.md; contract in docs/API_CONTRACT.md)
+  ai_engine/                 ingestion, OCR, hybrid retrieval, RAG, research agent, evaluation (see ai_engine/README.md)
+  llm_gateway/               Gemini with local Qwen fallback; document text stays local unless allowed
+  external_apis/             OpenAlex, Crossref, arXiv, Semantic Scholar, web search, retraction checks
   changes/                   every change, decision and planning record
     README.md  CHANGELOG.md  DECISIONS.md
     2026-12-10_01_gap-analysis.md
@@ -29,11 +31,9 @@ Research_flow_ai/   (local folder: research_/)
     screenshots/
 ```
 
-Later phases add `backend/`, `ai_engine/`, `ingestion/`, `workers/`, `evaluation/`, `infrastructure/` and `tests/` when approved (layout from `docs/PROJECT_OVERVIEW.md` §25).
-
 ## Evaluation
 
-Measured on 66 questions (RTX 3050 laptop, 2026-12-11). Hybrid + BGE reranker reaches Recall@5 0.977 and MRR 0.955, against MRR 0.873 for BM25 and 0.905 for dense alone. Faithfulness is 0.87 to 0.90 for all methods. Full table, set-up and limits: [`ai_engine/README.md`](ai_engine/README.md#evaluation-results-measured-2026-12-11).
+Measured on 152 questions, 26 of them with no answer in the notes (RTX 3050 laptop, 2026-12-13). Hybrid + BGE reranker reaches Recall@5 0.980, MRR 0.972 and NDCG@5 0.962, against MRR 0.869 for BM25 and 0.890 for dense alone. Full table, set-up and limits: [`ai_engine/README.md`](ai_engine/README.md#evaluation-results).
 
 ## Run the backend
 
@@ -51,4 +51,4 @@ npm run dev
 
 Then open http://localhost:3000.
 
-GitHub: https://github.com/RajeshNayak03/Research_flow_ai (Phase 1 pushed 2026-12-10).
+GitHub: https://github.com/RajeshNayak03/Research_flow_ai.

@@ -79,12 +79,13 @@ def answer(project_id: str, question: str, allow_cloud: bool = False,
 
 
 def answer_stream(project_id: str, question: str, allow_cloud: bool = False,
-                  doc_ids: list[str] | None = None, history: list[dict] | None = None, graph=None) -> Iterator[dict]:
+                  doc_ids: list[str] | None = None, history: list[dict] | None = None, graph=None,
+                  facts: list[str] | None = None) -> Iterator[dict]:
     """Event generator for SSE: standalone, evidence, model, delta, done. history: earlier turns of this project's
     conversation; a follow-up is first rewritten into a standalone question, which is what gets searched and answered."""
     store, reranker = _engine()
     asked = question
-    question = standalone(question, history or [], allow_cloud)
+    question = standalone(question, history or [], allow_cloud, facts)
     if question != asked:
         yield {"type": "standalone", "question": question}
     evidence = label(relevant(hybrid_search(store, reranker, project_id, rewrite_query(question),

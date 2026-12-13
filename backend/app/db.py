@@ -77,6 +77,10 @@ class Document(Base):
     # Scanned pages read with OCR: {"pages": [n, ...], "mean_confidence": 0-100, "low_confidence_pages": [n, ...]}.
     # None when every page had a text layer.
     ocr: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Versions: an upload with the same file name but new content replaces the earlier document once it is ready.
+    # The earlier one becomes status "superseded": out of search, still openable from old citations.
+    replaces: Mapped[str | None] = mapped_column(String, nullable=True)
+    version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
@@ -88,6 +92,42 @@ class Chunk(Base):
     idx: Mapped[int] = mapped_column(Integer)
     text: Mapped[str] = mapped_column(Text)
     ocr_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)  # page read with OCR: mean word confidence
+
+
+class Note(Base):
+    """A note or bookmark in a project. target: what it is attached to, e.g. {type: passage, document_id, page,
+    char_start, char_end, text}, {type: run, run_id} or {type: document, document_id}; None for a free note."""
+    __tablename__ = "notes"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String, default="note")  # note | bookmark
+    text: Mapped[str] = mapped_column(Text, default="")
+    target: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+
+class Feedback(Base):
+    """Rating of an answer or a research report, with an optional comment (workflow §16 continuous improvement)."""
+    __tablename__ = "feedback"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    target_type: Mapped[str] = mapped_column(String)  # message | run
+    target_id: Mapped[str] = mapped_column(String, index=True)
+    rating: Mapped[int] = mapped_column(Integer)  # 1 helpful, -1 not helpful
+    reasons: Mapped[list] = mapped_column(JSON, default=list)  # e.g. wrong citation, missing source, not relevant
+    comment: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class MemoryFact(Base):
+    """Long-term project memory: things the user asked to remember (topic, scope, preferences). Used to interpret
+    questions, never as evidence; the user can see, edit and delete every one."""
+    __tablename__ = "memory_facts"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 class Message(Base):

@@ -97,7 +97,7 @@ export function SourceLibrary({ projectId, initialQuery = "" }: { projectId?: st
               {visible.map((d) => (
                 <tr key={d.id} className="align-top">
                   <td className="px-4 py-3">
-                    <Link href={`/app/projects/${d.projectId}/sources/${d.id}`} className="font-medium hover:text-primary hover:underline">{d.title}</Link>
+                    <Link href={`/app/projects/${d.projectId}/sources/${d.id}`} className="font-medium hover:text-primary hover:underline">{d.title}</Link>{"version" in d && (d.version as number) > 1 && <span className="ml-2 text-xs text-muted">v{d.version as number}</span>}
                     <p className="text-xs text-muted">{d.pageCount > 0 && `${d.pageCount} pages · `}{d.sizeKb} KB</p>
                     {d.ocr && <p className={cx("mt-1 text-xs", d.ocr.mean_confidence < LOW_OCR ? "text-warn" : "text-muted")}>
                       Scanned: {d.ocr.pages.length} page{d.ocr.pages.length > 1 && "s"} read with OCR, {Math.round(d.ocr.mean_confidence)}% confidence

@@ -7,6 +7,7 @@ import { Badge, Button, Card, StateView, Toast, cx, inputCls } from "@/component
 import { LOW_OCR, chat, getDocuments, type ChatResult, type Citation, type FactVerdict, type Verdict } from "@/lib/api";
 import { useApp, type Session } from "@/lib/store";
 import { useToast } from "@/lib/use-toast";
+import { BookmarkButton, FeedbackBar } from "@/components/Workspace";
 
 type Meta = Pick<ChatResult, "provider" | "model" | "fallback" | "fallback_reason">;
 
@@ -69,14 +70,16 @@ export function LiveAnswer({ session }: { session: Session }) {
         </Card>
       )}
       {(r?.standalone || rewritten) && <p className="text-sm text-muted">Understood with the earlier conversation as: “{r?.standalone || rewritten}”</p>}
-      <ResultView r={r} body={r?.answer ?? text} meta={r ?? meta} question={session.question} projectId={session.projectId} />
+      <ResultView r={r} body={r?.answer ?? text} meta={r ?? meta} question={session.question} projectId={session.projectId}
+        feedback={r?.message_id ? { target_type: "message", target_id: r.message_id } : undefined} />
       {r && <FollowUp session={session} />}
     </div>
   );
 }
 
 /** A finished (or streaming) answer: text with citation buttons, claim checks, limitations and sources. */
-export function ResultView({ r, body, meta, question, projectId }: { r?: ChatResult | null; body: string; meta: Meta | null; question: string; projectId: string }) {
+export function ResultView({ r, body, meta, question, projectId, feedback }: { r?: ChatResult | null; body: string; meta: Meta | null; question: string; projectId: string;
+  feedback?: { target_type: "message" | "run"; target_id: string } }) {
   const [active, setActive] = useState<number | null>(null);
   const [toast, show] = useToast();
   const m = meta;
@@ -105,6 +108,7 @@ export function ResultView({ r, body, meta, question, projectId }: { r?: ChatRes
               {r.status === "uncited" && <span className="text-sm text-warn">The model gave no valid citation, so this answer is not grounded in your documents.</span>}
               {r.status === "general" && <span className="text-sm text-muted">No documents in this project yet: general answer without sources.</span>}
               {r.status === "partial" && <span className="text-sm text-warn">Some claims could not be verified; see the claim checks below.</span>}
+              {feedback && <FeedbackBar target={feedback} />}
             </div>
           )}
         </Card>
@@ -238,7 +242,10 @@ function Source({ c, projectId, active, onFocus }: { c: Citation; projectId: str
             title="Read from a scanned page with OCR; the wording may differ from the original">
             OCR {Math.round(c.ocr_confidence)}%{c.ocr_confidence < LOW_OCR && " · check original"}</Badge>}</p>
         <p className={cx("mt-1 text-sm text-ink-2", !active && "line-clamp-2")}>{c.passage}</p>
-        <Link href={`/app/projects/${projectId}/sources/${c.document_id}?page=${c.page}${c.char_start != null ? `&start=${c.char_start}&end=${c.char_end}` : ""}`} className="mt-1 inline-block text-sm text-primary underline">Open in document</Link>
+        <div className="mt-1 flex flex-wrap items-center gap-3">
+          <Link href={`/app/projects/${projectId}/sources/${c.document_id}?page=${c.page}${c.char_start != null ? `&start=${c.char_start}&end=${c.char_end}` : ""}`} className="text-sm text-primary underline">Open in document</Link>
+          <BookmarkButton projectId={projectId} target={{ type: "passage", document_id: c.document_id, page: c.page, char_start: c.char_start ?? undefined, char_end: c.char_end ?? undefined, text: c.passage }} />
+        </div>
       </div>
     </li>
   );

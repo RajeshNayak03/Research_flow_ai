@@ -45,6 +45,10 @@ def process(doc_id: str, path: str) -> None:
             r = ai_engine.ingest_document(doc.project_id, doc.id, path, title=doc.filename)
             doc.pages, doc.chunks, doc.status = max(p.number for p in pages), r["chunks"], "ready"
             db.commit()
+            if doc.replaces and (old := db.get(Document, doc.replaces)) and old.status == "ready":
+                delete_index(old.project_id, old.id)  # the new version takes over search; the old one stays readable
+                old.status = "superseded"
+                db.commit()
         except Exception as e:
             db.rollback()
             doc = db.get(Document, doc_id)

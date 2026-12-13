@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Cloud, Copy, Cpu, Loader2, RotateCcw, Square } from "lucide-react";
 import { Badge, Button, Card, StateView, Toast, cx, inputCls } from "@/components/ui";
-import { chat, getDocuments, type ChatResult, type Citation, type FactVerdict, type Verdict } from "@/lib/api";
+import { LOW_OCR, chat, getDocuments, type ChatResult, type Citation, type FactVerdict, type Verdict } from "@/lib/api";
 import { useApp, type Session } from "@/lib/store";
 import { useToast } from "@/lib/use-toast";
 
@@ -145,6 +145,33 @@ export function ResultView({ r, body, meta, question, projectId }: { r?: ChatRes
           </ul>
         </Card>
       )}
+      {r?.comparison && (
+        <Card className="overflow-x-auto p-0">
+          <h2 className="border-b border-line px-4 py-3 font-semibold">Comparison</h2>
+          <table className="w-full min-w-[520px] text-left text-sm">
+            <caption className="sr-only">Comparison of {r.comparison.items.join(", ")}</caption>
+            <thead className="border-b border-line text-xs uppercase tracking-wider text-muted">
+              <tr><th scope="col" className="px-4 py-2 font-medium">Dimension</th>
+                {r.comparison.items.map((it) => <th key={it} scope="col" className="px-4 py-2 font-medium">{it}</th>)}</tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {r.comparison.dimensions.map((dim) => (
+                <tr key={dim} className="align-top">
+                  <th scope="row" className="px-4 py-3 font-medium">{dim}</th>
+                  {r.comparison!.items.map((it) => {
+                    const cell = r.comparison!.cells.find((c) => c.item === it && c.dimension === dim);
+                    return <td key={it} className="px-4 py-3">{cell ? <>{cell.text.replace(/\[\d+\]/g, "").trim()}
+                      <span className="ml-1 inline-flex gap-0.5">{cell.citations.map((n) => <Cite key={n} n={n} onClick={focus} />)}</span>
+                      {cell.verdict !== "supported" && <Badge className={cx("ml-1 capitalize", VERDICT[cell.verdict])}>{cell.verdict}</Badge>}</>
+                      : <span className="text-muted">No evidence found</span>}</td>;
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="border-t border-line px-4 py-2 text-xs text-muted">Every cell cites the passage it comes from and was checked against it. Empty cells mean the searched sources didn't cover that point.</p>
+        </Card>
+      )}
       {r && r.claims.length > 0 && (
         <Card className="p-0">
           <h2 className="border-b border-line px-4 py-3 font-semibold">Claim checks ({r.claims.filter((c) => c.verdict === "supported").length} of {r.claims.length} supported)</h2>
@@ -205,7 +232,10 @@ function Source({ c, projectId, active, onFocus }: { c: Citation; projectId: str
     <li id={`source-${c.n}`} className={cx("flex items-start gap-3 p-4", active && "bg-highlight/40")}>
       <button onClick={onFocus} className="grid h-6 min-w-6 place-items-center rounded bg-highlight text-xs font-semibold text-primary" aria-label={`Highlight source ${c.n}`}>{c.n}</button>
       <div className="min-w-0 flex-1">
-        <p className="font-medium">{c.filename} <span className="font-normal text-muted">· page {c.page}</span></p>
+        <p className="font-medium">{c.filename} <span className="font-normal text-muted">· page {c.page}</span>
+          {c.ocr_confidence != null && <Badge className={cx("ml-2", c.ocr_confidence < LOW_OCR && "border-warn/50 text-warn")}
+            title="Read from a scanned page with OCR; the wording may differ from the original">
+            OCR {Math.round(c.ocr_confidence)}%{c.ocr_confidence < LOW_OCR && " · check original"}</Badge>}</p>
         <p className={cx("mt-1 text-sm text-ink-2", !active && "line-clamp-2")}>{c.passage}</p>
         <Link href={`/app/projects/${projectId}/sources/${c.document_id}?page=${c.page}${c.char_start != null ? `&start=${c.char_start}&end=${c.char_end}` : ""}`} className="mt-1 inline-block text-sm text-primary underline">Open in document</Link>
       </div>

@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileText, Plus, ScrollText, X } from "lucide-react";
 import { Badge, Button, ButtonLink, Card, PageHeader, Skeleton, StateView } from "@/components/ui";
 import { DocStatus } from "@/components/DocStatus";
-import { clearMemory, forgetTurn, getDocuments, getMemory, getProject, getRuns, setAllowCloud } from "@/lib/api";
+import { RUN_FINISHED, clearMemory, forgetTurn, getDocuments, getMemory, getProject, getRuns, setAllowCloud } from "@/lib/api";
 import type { ModeId } from "@/lib/mock-data";
 import { modeById } from "@/lib/modes";
 import { useApp } from "@/lib/store";
@@ -27,7 +27,7 @@ export default function ProjectPage() {
   const forget = async (fn: () => Promise<void>) => { await fn(); qc.invalidateQueries({ queryKey: ["memory", id] }); };
   if (isLoading) return <Skeleton className="h-64" />;
   if (!project) return <StateView state="denied" action={<ButtonLink href="/app/projects" variant="secondary">All projects</ButtonLink>} />;
-  const reports = (runs.data ?? []).filter((r) => r.status === "completed");
+  const reports = (runs.data ?? []).filter((r) => RUN_FINISHED.includes(r.status));
 
   return (
     <div className="mx-auto max-w-6xl">

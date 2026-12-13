@@ -125,3 +125,27 @@ def test_docx_page_breaks_give_page_numbers(tmp_path):
     pages = parse(tmp_path / "p.docx")
     assert [p.number for p in pages] == [1, 2]
     assert "Second page" in pages[1].text and "cell a | cell b" in pages[1].text and "Second" not in pages[0].text
+
+
+def test_pptx_gives_one_page_per_slide_with_tables_and_notes(tmp_path):
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    from ai_engine.ingestion import parse
+    deck = Presentation()
+    s1 = deck.slides.add_slide(deck.slide_layouts[1])
+    s1.shapes.title.text = "Results"
+    s1.placeholders[1].text = "Accuracy rose to 91%"
+    s1.notes_slide.notes_text_frame.text = "Mention the sample size"
+    s2 = deck.slides.add_slide(deck.slide_layouts[5])
+    s2.shapes.title.text = "Table"
+    t = s2.shapes.add_table(2, 2, Inches(1), Inches(2), Inches(4), Inches(1)).table
+    for (r, c), v in {(0, 0): "model", (0, 1): "score", (1, 0): "A", (1, 1): "0.9"}.items():
+        t.cell(r, c).text = v
+    deck.slides.add_slide(deck.slide_layouts[6])  # blank slide: dropped
+    path = tmp_path / "talk.pptx"
+    deck.save(path)
+    pages = parse(path)
+    assert [p.number for p in pages] == [1, 2]
+    assert pages[0].text == "Results\nAccuracy rose to 91%\n\nSpeaker notes: Mention the sample size"
+    assert pages[1].text == "Table\nmodel | score\nA | 0.9"

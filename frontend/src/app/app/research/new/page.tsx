@@ -13,7 +13,7 @@ import { STYLES } from "@/lib/citations";
 import { useApp, type ResearchFilters } from "@/lib/store";
 
 // Source code files are accepted for technical research (same list as ai_engine CODE_EXT).
-const ACCEPT = ".pdf,.docx,.txt,.md,.py,.js,.jsx,.ts,.tsx,.java,.go,.rs,.c,.h,.cpp,.hpp,.cs,.rb,.php,.kt,.swift,.scala,.sql,.sh,.json,.yaml,.yml,.toml,.ipynb";
+const ACCEPT = ".pdf,.docx,.pptx,.txt,.md,.py,.js,.jsx,.ts,.tsx,.java,.go,.rs,.c,.h,.cpp,.hpp,.cs,.rb,.php,.kt,.swift,.scala,.sql,.sh,.json,.yaml,.yml,.toml,.ipynb";
 const ROUTED: Record<RouteResult["mode"], ModeId> = { quick: "quick", document: "document", deep: "deep", academic: "academic",
   comparative: "comparative", technical: "technical", fact_check: "factcheck", data: "data" };
 const MAX_MB = 25; // same limit the backend enforces
@@ -217,7 +217,7 @@ function Composer() {
               <p className="mb-2 text-sm font-medium">Upload files</p>
               <label className="flex min-h-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-line px-3 text-center text-sm text-muted hover:border-primary/50 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent">
                 <Paperclip className="size-5" /> Choose files or drop them here
-                <span className="text-xs">PDF, DOCX, TXT, source code · up to {MAX_MB} MB · added to the project</span>
+                <span className="text-xs">PDF, DOCX, PPTX, TXT, source code · up to {MAX_MB} MB · added to the project</span>
                 <input type="file" multiple accept={ACCEPT} className="sr-only" onChange={(e) => addFiles(e.target.files)} />
               </label>
               <ul className="mt-2 flex flex-col gap-1 text-sm">

@@ -30,7 +30,7 @@ Project: `{id, name, description, created_at, allow_cloud_for_documents (default
 ## Documents
 | Method | Path | Notes |
 |---|---|---|
-| POST | /projects/{pid}/documents/upload | multipart `file`; PDF/DOCX/TXT checked by magic bytes; ≤ 25 MB; 202 document + `duplicate` flag (same SHA-256 in the project returns the existing one) |
+| POST | /projects/{pid}/documents/upload | multipart `file`; PDF/DOCX/PPTX/TXT (and source code) checked by magic bytes; a PPTX gives one page per slide, with tables and speaker notes; ≤ 25 MB; 202 document + `duplicate` flag (same SHA-256 in the project returns the existing one) |
 | GET | /projects/{pid}/documents | `{items: [document]}` |
 | GET/DELETE | /documents/{did} | DELETE removes original file, chunks and vectors |
 | GET | /documents/{did}/pages/{n} | `{document_id, page, pages, ocr_confidence, chunks: [{chunk_id, text}]}` (`ocr_confidence` 0-100 when the page was a scanned image read with OCR, else null): the page's full text (one entry) for the evidence viewer |
@@ -133,12 +133,15 @@ reranking are always local. Every model attempt is written to the Usage table th
   background. `GET /projects/{pid}/evidence-table` → `{items: [document + {extraction: null | {status: running|done|failed,
   fields?: {method|dataset|sample_size|results|limitations: {value, evidence: {doc_id, page, text, char_start, char_end}} | null},
   error?}}]}`. `null` fields mean the passages did not say ("Unknown").
-- **Export.** `GET /research/{rid}/export?format=md|html|pdf|docx|bib|ris&style=apa|ieee` (defaults `md`, `apa`) → the file,
+- **Export.** `GET /research/{rid}/export?format=md|html|pdf|docx|pptx|csv|xlsx|bib|ris&style=apa|ieee|mla|harvard|chicago`
+  (defaults `md`, `apa`; `chicago` is author-date) → the file,
   `Content-Disposition: attachment` (`inline` for `html`, used as the on-screen preview). Only for `completed` runs (409
   otherwise). Report sections: title, objective (or claim), methodology (sources, filters, sub-questions, how claims were
-  checked), findings (or verdict and evidence), claim checks, where sources disagree, limitations, references. `bib`/`ris` hold
+  checked), findings (or verdict and evidence), claim checks, where sources disagree, limitations, references. `pptx` has one slide per
+  section. `xlsx` has sheets Claims (claim, verdict, reason, citations, stances), Evidence (fact checks), Comparison and
+  References; `csv` is the claims (or evidence) table, a blank row, then the references. `bib`/`ris` hold
   the cited documents only. Built from saved data; missing author, year or DOI is left out (uploads show `n.d.`).
-- **Reference library.** `GET /projects/{pid}/references?style=apa|ieee` → `{items: [{document_id, title, kind, source,
+- **Reference library.** `GET /projects/{pid}/references?style=apa|ieee|mla|harvard|chicago` → `{items: [{document_id, title, kind, source,
   reference, missing: ["authors"|"year"|"DOI or link"], cited_in: n completed runs, duplicate_of: document_id | null}]}` for
   every ready document. `duplicate_of` points at an earlier source with the same DOI or normalized title (for example an upload
   also found online). `GET /projects/{pid}/references/export?format=bib|ris` → the whole library as a file.

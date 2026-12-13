@@ -56,7 +56,7 @@ export interface DocSource {
   provider: string; url: string | null; doi: string | null; authors: string[]; year: number | null; venue: string | null;
   is_preprint: boolean; peer_reviewed: boolean | null; license: string | null; full_text: boolean; query: string; retrieved_at: string;
 }
-interface ApiDoc { id: string; project_id: string; filename: string; kind: "pdf" | "docx" | "txt" | "paper" | "web"; size: number; status: string; error: string; pages: number; source: DocSource | null; ocr: OcrInfo | null; created_at: string }
+interface ApiDoc { id: string; project_id: string; filename: string; kind: "pdf" | "docx" | "pptx" | "txt" | "code" | "paper" | "web"; size: number; status: string; error: string; pages: number; source: DocSource | null; ocr: OcrInfo | null; created_at: string }
 const STATUS: Record<string, DocStatus> = { queued: "uploaded", parsing: "parsing", embedding: "indexing", ready: "ready", failed: "failed" };
 /** Scanned pages read with OCR; mean word confidence 0-100. Pages under LOW_OCR are worth checking against the original. */
 export interface OcrInfo { pages: number[]; mean_confidence: number; low_confidence_pages: number[] }
@@ -236,9 +236,11 @@ export function watchRun(id: string, onProgress: (e: ProgressEvent) => void, onS
   return () => es.close();
 }
 
-export type ExportFormat = "md" | "html" | "pdf" | "docx" | "bib" | "ris";
+export type ExportFormat = "md" | "html" | "pdf" | "docx" | "pptx" | "csv" | "xlsx" | "bib" | "ris";
+export type RefStyle = "apa" | "ieee" | "mla" | "harvard" | "chicago";
+export const REF_STYLES: [RefStyle, string][] = [["apa", "APA 7"], ["ieee", "IEEE"], ["mla", "MLA 9"], ["harvard", "Harvard"], ["chicago", "Chicago (author-date)"]];
 /** Server-built report of a completed run (same origin, so the session cookie goes along). */
-export const exportUrl = (runId: string, format: ExportFormat, style: "apa" | "ieee" = "apa") =>
+export const exportUrl = (runId: string, format: ExportFormat, style: RefStyle = "apa") =>
   `${BASE}/research/${runId}/export?format=${format}&style=${style}`;
 
 // ---------- reference library ----------
@@ -252,7 +254,7 @@ export interface Integrity {
   updates?: { kind: "retraction" | "correction" | "concern" | "other"; label: string; source: string; notice_doi: string | null; date: string | null }[];
 }
 export const checkRetractions = (projectId: string) => req<{ started: number }>(`/projects/${projectId}/integrity`, { method: "POST" });
-export const getReferences = async (projectId: string, style: "apa" | "ieee") =>
+export const getReferences = async (projectId: string, style: RefStyle) =>
   (await req<{ items: Reference[] }>(`/projects/${projectId}/references?style=${style}`)).items;
 export const referencesExportUrl = (projectId: string, format: "bib" | "ris") => `${BASE}/projects/${projectId}/references/export?format=${format}`;
 

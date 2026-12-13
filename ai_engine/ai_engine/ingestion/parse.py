@@ -42,11 +42,13 @@ def parse(path: str | Path) -> list[Page]:
         pages = _parse_pdf(path)
     elif suffix == ".docx":
         pages = _parse_docx(path)
+    elif suffix == ".pptx":
+        pages = _parse_pptx(path)
     elif suffix in (".txt", ".md") or suffix in CODE_EXT:
         # Plain text has no pages; treat the whole file as page 1.
         pages = [Page(1, path.read_text(encoding="utf-8", errors="replace"))]
     else:
-        raise IngestError(f"Unsupported file type: {suffix or 'none'}. Use PDF, DOCX, TXT, MD or a source code file.")
+        raise IngestError(f"Unsupported file type: {suffix or 'none'}. Use PDF, DOCX, PPTX, TXT, MD or a source code file.")
     pages = [p for p in pages if p.text.strip()]
     if not pages:
         raise IngestError("No extractable text. The file is empty, or a scanned image OCR could not read.")
@@ -160,6 +162,34 @@ def _ocr(page) -> tuple[str, float]:
         text.append(" ".join(words))
         prev = key
     return "\n".join(text), (sum(confs) / len(confs) if confs else 0.0)
+
+
+def _parse_pptx(path: Path) -> list[Page]:
+    """One page per slide, so a citation says "slide 4" as page 4: text boxes in reading order, table rows as
+    "a | b" lines, then the speaker notes."""
+    from pptx import Presentation
+
+    try:
+        deck = Presentation(str(path))
+    except Exception as e:
+        raise IngestError(f"Could not open PPTX: {e}") from e
+
+    def lines(shapes):
+        for sh in sorted(shapes, key=lambda s: (s.top or 0, s.left or 0)):
+            if sh.shape_type == 6:  # group: recurse into its shapes
+                yield from lines(sh.shapes)
+            elif sh.has_text_frame and sh.text_frame.text.strip():
+                yield sh.text_frame.text
+            elif getattr(sh, "has_table", False) and sh.has_table:
+                yield from (" | ".join(c.text for c in row.cells) for row in sh.table.rows)
+
+    pages = []
+    for i, slide in enumerate(deck.slides, 1):
+        text = "\n".join(lines(slide.shapes))
+        if slide.has_notes_slide and (notes := slide.notes_slide.notes_text_frame.text.strip()):
+            text += "\n\nSpeaker notes: " + notes
+        pages.append(Page(i, text))
+    return pages
 
 
 def _parse_docx(path: Path) -> list[Page]:

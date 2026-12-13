@@ -61,7 +61,17 @@ def test_contradictions_are_numbered_citations_and_export_in_every_format(client
     doc = Document(io.BytesIO(client.get(url, params={"format": "docx"}).content))
     assert any(p.text == "References (APA)" for p in doc.paragraphs)
     assert client.get(url, params={"format": "bib"}).text.count("@misc{") == 2
-    assert client.get(url, params={"format": "xlsx"}).status_code == 422
+    assert client.get(url, params={"format": "xlsx2"}).status_code == 422
+    from openpyxl import load_workbook
+    wb = load_workbook(io.BytesIO(client.get(url, params={"format": "xlsx"}).content))
+    assert wb.sheetnames == ["Claims", "References"] and wb["References"]["B2"].value in ("paper.pdf", "other.pdf")
+    assert wb["Claims"].max_row == len(res["claims"]) + 1
+    csv = client.get(url, params={"format": "csv"})
+    assert csv.headers["content-type"].startswith("text/csv") and csv.text.lstrip("\ufeff").startswith("Claim,Verdict")
+    from pptx import Presentation
+    deck = Presentation(io.BytesIO(client.get(url, params={"format": "pptx", "style": "mla"}).content))
+    titles = [s.shapes.title.text for s in deck.slides]
+    assert "Where sources disagree" in titles and "References (MLA)" in titles
 
     signup(client, "b@x.com")  # another user can't export it
     assert client.get(url).status_code == 404
@@ -124,6 +134,15 @@ def test_reference_styles_use_real_metadata_only():
                                                  "need. NeurIPS. https://doi.org/10.5555/attn (p. 3)")
     assert export.reference(c, paper, "ieee") == ("[1] A. Vaswani, N. Shazeer, and N. Parmar, “Attention is all you "
                                                   "need,” NeurIPS, 2017, p. 3. doi: 10.5555/attn.")
+    assert export.reference(c, paper, "mla") == ("1. Vaswani, Ashish, et al. “Attention is all you need.” NeurIPS, 2017. "
+                                                 "https://doi.org/10.5555/attn. (p. 3)")
+    assert export.reference(c, paper, "harvard") == ("1. Vaswani, A., Shazeer, N. and Parmar, N. (2017) ‘Attention is all you need’, NeurIPS. "
+                                                     "Available at: https://doi.org/10.5555/attn. (p. 3)")
+    assert export.reference(c, paper, "chicago") == ("1. Vaswani, Ashish, Noam Shazeer, and Niki Parmar. 2017. “Attention is all "
+                                                     "you need.” NeurIPS. https://doi.org/10.5555/attn. (p. 3)")
+    two = SimpleNamespace(filename="T", kind="paper", source={"authors": ["Ada Lovelace", "Alan Turing"], "year": None})
+    assert export.reference(c | {"page": None, "n": None}, two, "mla") == "Lovelace, Ada, and Alan Turing. “T.”"
+    assert export.reference(c | {"page": None, "n": None}, two, "harvard") == "Lovelace, A. and Turing, A. (no date) ‘T’,"
     bib = export.bibtex([c], {"d": paper})
     assert bib.startswith("@article{vaswani2017attention,") and "doi = {10.5555/attn}" in bib
     web = SimpleNamespace(filename="RAG and hallucination in large ...", kind="web", source={

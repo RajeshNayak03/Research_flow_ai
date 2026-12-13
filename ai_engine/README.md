@@ -97,7 +97,18 @@ All 152 questions, k = 5, on the owner's laptop. Answers came from Gemini Flash-
 
 ### SciFact (public, expert-annotated)
 
-`python -m ai_engine.evaluation.scifact [--claims N] [--docs N] [--llm] [--out file.json]` downloads SciFact (Wadden et al., 2020, CC BY-NC 2.0) once into `~/.cache/researchflow/scifact`. It indexes the 5,183 abstracts and runs the 300 dev claims through the same four retrieval methods. Retrieval is scored per document: the hit must be an abstract annotated as evidence. With `--llm`, each claim is also fact-checked against its top-k passages, and the label (supported, contradicted or insufficient) is compared with the gold label. The dev set has 124 supported, 64 contradicted and 112 insufficient claims. It has not been run with the real models yet.
+`python -m ai_engine.evaluation.scifact [--claims N] [--docs N] [--llm] [--out file.json]` downloads SciFact (Wadden et al., 2020, CC BY-NC 2.0) once into `~/.cache/researchflow/scifact`. It indexes the 5,183 abstracts and runs the 300 dev claims through the same four retrieval methods. Retrieval is scored per document: the hit must be an abstract annotated as evidence. With `--llm`, each claim is also fact-checked against its top-k passages, and the label (supported, contradicted or insufficient) is compared with the gold label. The dev set has 124 supported, 64 contradicted and 112 insufficient claims.
+
+Retrieval, measured 2026-12-13 on the owner's laptop (GPU, all 300 claims, of which 188 have evidence, k = 5):
+
+| Method | Recall@5 | MRR | nDCG@5 | p50 latency |
+|---|---|---|---|---|
+| Keyword (BM25) | 0.879 | 0.776 | 0.797 | 29 ms |
+| Vector (BGE-M3) | 0.886 | 0.774 | 0.798 | 110 ms |
+| Hybrid (RRF) | 0.912 | 0.829 | 0.844 | 155 ms |
+| Hybrid + reranker | 0.936 | 0.870 | 0.881 | 619 ms |
+
+The methods rank in the same order as on our own benchmark, so hybrid + reranker is also best on this public, expert-labelled set. The `--llm` label check has not finished yet.
 
 ### Prompts
 

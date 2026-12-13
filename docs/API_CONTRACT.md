@@ -95,6 +95,10 @@ Runs are saved in the `research_runs` table, so they survive a reload, another b
 | GET | /research/{rid} | run |
 | POST | /research/{rid}/approve | `{subquestions: [string ≤300 chars], ≤8 items, may be empty}` → run in `running`. Allowed from `awaiting_approval`, `cancelled` and `failed` (runs the saved plan again); 409 otherwise |
 | POST | /research/{rid}/cancel | run in `cancelled`. The worker stops before its next step and its result is discarded |
+| PATCH | /research/{rid}/claims/{i} | Edit claim `i` (0-based) of a finished report: `{text}` (≤ 2000; empty removes it). `[n]` markers may point only at the report's citations; others are removed. The claim becomes `verdict: edited` until re-checked, the answer and limitations are rebuilt, and the previous result is kept as a version → run. 409 unless the run is completed/partial with claims |
+| POST | /research/{rid}/reverify | Check the `edited` claims again against the passages they cite (same verifier and privacy rule as the run) → run |
+| GET | /research/{rid}/versions | `{items: [{version, saved_at, status, answer}], current}`: earlier results, oldest first (last 20 kept) |
+| POST | /research/{rid}/versions/{v}/restore | Make version `v` current again; the current one is kept as a version → run |
 | GET | /research/{rid}/events | SSE. `research.progress` (id = event number) replays the saved agent events, then follows live ones: `{type:"status", step, message}` (step: wait, plan, retrieve, synthesize, verify, refine), `{type:"plan", subquestions}`, `{type:"search", query}`, `{type:"evidence", count}`, `{type:"verification", supported, total}`. `run.status` (the run) whenever the status changes; the stream ends once the run is not `planning`/`running`. Resumes from `?after=n` or `Last-Event-ID` |
 
 Run: `{id, project_id, question, document_ids, options, status, plan, result, error, created_at, event_count}`.
@@ -155,6 +159,7 @@ reranking are always local. Every model attempt is written to the Usage table th
   background. `GET /projects/{pid}/evidence-table` → `{items: [document + {extraction: null | {status: running|done|failed,
   fields?: {method|dataset|sample_size|results|limitations: {value, evidence: {doc_id, page, text, char_start, char_end}} | null},
   error?}}]}`. `null` fields mean the passages did not say ("Unknown").
+- **Credibility and independence (workflow §20).** Each research and fact-check citation carries `credibility: {score, parts: {authority, relevance, methodology, freshness, corroboration}}` (0-100, weights 25/25/25/10/15) and `group`; citations with the same `group` are one original source (same document, DOI or title, or copied text). Each claim carries `independent_sources`. A claim whose several citations are all one original gets a limitation. The score is a heuristic, not a probability of being right.
 - **Export.** `GET /research/{rid}/export?format=md|html|pdf|docx|pptx|csv|xlsx|bib|ris&style=apa|ieee|mla|harvard|chicago`
   (defaults `md`, `apa`; `chicago` is author-date) → the file,
   `Content-Disposition: attachment` (`inline` for `html`, used as the on-screen preview). Only for `completed` runs (409

@@ -4,6 +4,7 @@ import json
 from contextlib import asynccontextmanager
 from datetime import datetime, time, timezone
 import random
+import re
 import threading
 import time as clock
 from typing import Annotated, Literal
@@ -24,7 +25,7 @@ from ai_engine.discovery import ACADEMIC
 from ai_engine.ingestion.parse import LOW_OCR_CONFIDENCE
 import llm_gateway.config as gw
 
-from . import account, analysis, db as dbm, discover, export, ingest, llm, rag
+from . import account, analysis, db as dbm, discover, export, ingest, llm, quality, rag
 from .account import audit, check_quota
 from .auth import COOKIE as auth_cookie, _h as auth_hash, check_password, current_user, end_session, hash_password, start_session
 from .db import (Chunk, Dataset, Document, Feedback, GraphEntity, GraphRelation, MemoryFact, Message, Note, Project,
@@ -930,6 +931,7 @@ def _research_result(pid: str, item: dict) -> dict:
                "citations": [ids[i] for i in c.get("evidence_ids", []) if i in ids],
                "stances": [{"citation": ids[i], "stance": st} for i, st in (c.get("stances") or {}).items() if i in ids]}
               for c in item.get("claims", [])]
+    independence = quality.assess(cites, claims, _docs(cites))
     contradictions = [{"topic": c["topic"], "sides": [{"citation": ids[s["evidence_id"]], "position": s["position"]}
                                                       for s in c["sides"] if s["evidence_id"] in ids]} for c in contra]
     table = item.get("comparison")
@@ -939,8 +941,17 @@ def _research_result(pid: str, item: dict) -> dict:
                                        "citations": [ids[i] for i in c["evidence_ids"] if i in ids]} for c in table["cells"]]}
     return _save(pid, "deep", text, cites, item.get("model"), item["status"], claims=claims,
                  budget=item.get("budget"), budget_exhausted=item.get("budget_exhausted"),
-                 limitations=item.get("limitations", []) + _ocr_note(cites) + _integrity_notes(cites), contradictions=contradictions,
+                 limitations=item.get("limitations", []) + _ocr_note(cites) + _integrity_notes(cites) + independence,
+                 contradictions=contradictions,
                  comparison=comparison)
+
+
+def _docs(cites: list[dict]) -> dict:
+    """document id -> Document (detached) for the cited documents."""
+    with dbm.SessionLocal() as s:
+        docs = {d.id: d for d in s.query(Document).filter(Document.id.in_({c["document_id"] for c in cites}))}
+        s.expunge_all()
+        return docs
 
 
 def _integrity_notes(cites: list[dict]) -> list[str]:
@@ -969,8 +980,11 @@ def _fact_result(pid: str, item: dict) -> dict:
     ids = {c["evidence_id"]: c["n"] for c in cites}
     evidence = [{"citation": ids[e["evidence_id"]], "relation": e["relation"], "rationale": e["rationale"]}
                 for e in item["evidence"] if e["evidence_id"] in ids]
+    notes = quality.assess(cites, [{"text": "The claim", "citations": [e["citation"] for e in evidence],
+                                    "stances": [{"citation": e["citation"], "stance": e["relation"]} for e in evidence]}],
+                           _docs(cites))
     return _save(pid, "fact_check", FACT_TEXT[item["verdict"]], cites, item.get("model"), item["status"],
-                 limitations=item["limitations"] + _ocr_note(cites) + _integrity_notes(cites), verdict=item["verdict"], evidence=evidence)
+                 limitations=item["limitations"] + _ocr_note(cites) + _integrity_notes(cites) + notes, verdict=item["verdict"], evidence=evidence)
 
 
 @api.post("/research", status_code=201)
@@ -1036,6 +1050,86 @@ def approve_plan(rid: str, body: PlanIn, user: User = Depends(current_user), db:
     db.commit()
     _start_worker(rid)
     return run_out(r)
+
+
+MAX_VERSIONS = 20
+
+
+class ClaimEdit(BaseModel):
+    text: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]  # empty removes the claim
+
+
+def _editable(run: ResearchRun) -> dict:
+    if run.status not in ("completed", "partial") or not (run.result or {}).get("claims"):
+        raise HTTPException(409, "Only a finished research report with checked claims can be edited")
+    return run.result
+
+
+def _new_version(db: DB, run: ResearchRun, result: dict) -> dict:
+    """Keep the result as it was, then save the changed one. Versions are numbered from 1 (the original)."""
+    old = run.result
+    run.versions = ((run.versions or []) + [{"version": len(run.versions or []) + 1, "saved_at": dbm.now().isoformat(),
+                                              "result": old}])[-MAX_VERSIONS:]
+    run.result = result
+    db.commit()
+    return run_out(run)
+
+
+@api.patch("/research/{rid}/claims/{i}")
+def edit_claim(rid: str, i: int, body: ClaimEdit, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """Edit one claim of a report (0-based index). Its check no longer holds, so it is marked `edited` until
+    `/reverify`; [n] markers may point only at the report's own citations. Empty text removes the claim."""
+    run = own_run(db, user, rid)
+    result = json.loads(json.dumps(_editable(run)))  # a copy: the old one goes into versions unchanged
+    if not 0 <= i < len(result["claims"]):
+        raise HTTPException(404, "Claim not found")
+    if not body.text:
+        result["claims"].pop(i)
+    else:
+        valid = {c["n"] for c in result["citations"]}
+        text = quality.clean(body.text, valid)
+        result["claims"][i] = {"text": text, "verdict": "edited", "reason": "Edited by you; not checked again yet.",
+                               "citations": quality.cited_numbers(text, valid), "stances": []}
+    result["edited"] = True
+    return _new_version(db, run, quality.refresh(result, _docs(result["citations"])))
+
+
+@api.post("/research/{rid}/reverify")
+def reverify(rid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """Check the edited claims again against the passages they cite, with the same verifier as the run."""
+    run = own_run(db, user, rid)
+    result = json.loads(json.dumps(_editable(run)))
+    todo = [c for c in result["claims"] if c["verdict"] == "edited"]
+    if not todo:
+        return run_out(run)
+    by_n = {c["n"]: c for c in result["citations"]}
+    evidence = {f"E{n}": {"text": c["passage"]} for n, c in by_n.items()}
+    as_e = [{"text": re.sub(r"\[(\d+)\]", r"[E\1]", c["text"]), "evidence_ids": [f"E{n}" for n in c["citations"]]} for c in todo]
+    allow_cloud = bool(db.get(Project, run.project_id).allow_cloud_for_documents)
+    for c, v in zip(todo, ai_engine.verify_claims(as_e, evidence, allow_cloud)):
+        c.update(verdict=v["verdict"], reason=v.get("reason", ""),
+                 stances=[{"citation": int(e[1:]), "stance": st} for e, st in (v.get("stances") or {}).items()])
+    return _new_version(db, run, quality.refresh(result, _docs(result["citations"])))
+
+
+@api.get("/research/{rid}/versions")
+def report_versions(rid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """Earlier versions of the report, oldest first; the current one is the run's `result`."""
+    run = own_run(db, user, rid)
+    return {"items": [{"version": v["version"], "saved_at": v["saved_at"], "status": (v["result"] or {}).get("status"),
+                       "answer": (v["result"] or {}).get("answer", "")} for v in run.versions or []],
+            "current": len(run.versions or []) + 1}
+
+
+@api.post("/research/{rid}/versions/{v}/restore")
+def restore_version(rid: str, v: int, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """Make an earlier version current again (the current one is kept as a version too)."""
+    run = own_run(db, user, rid)
+    _editable(run)
+    old = next((x["result"] for x in run.versions or [] if x["version"] == v), None)
+    if old is None:
+        raise HTTPException(404, "Version not found")
+    return _new_version(db, run, old)
 
 
 @api.post("/research/{rid}/cancel")

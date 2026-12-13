@@ -130,11 +130,18 @@ export interface Citation {
   char_start: number | null; char_end: number | null;
   /** Set when the passage was read from a scanned page with OCR: mean word confidence 0-100. */
   ocr_confidence?: number | null;
+  /** Research reports: heuristic 0-100 (workflow §20), not a probability that the source is right. */
+  credibility?: { score: number; parts: Record<"authority" | "relevance" | "methodology" | "freshness" | "corroboration", number> };
+  /** Citations with the same group come from one original source (same DOI or title, or copied text). */
+  group?: number;
 }
-export type Verdict = "supported" | "partial" | "contradicted" | "unsupported" | "unverified";
+/** edited: changed by the user and not checked again yet. */
+export type Verdict = "supported" | "partial" | "contradicted" | "unsupported" | "unverified" | "edited";
 export type Stance = "supports" | "contradicts" | "neutral";
 /** stances: how each cited passage relates to the claim (absent when the verifier didn't say). */
-export interface Claim { text: string; verdict: Verdict; reason: string; citations: number[]; stances?: { citation: number; stance: Stance }[] }
+export interface Claim { text: string; verdict: Verdict; reason: string; citations: number[]; stances?: { citation: number; stance: Stance }[];
+  /** Research reports: how many different original sources support the claim. */
+  independent_sources?: number }
 /** Sources that disagree; each side points at a numbered citation. */
 export interface Contradiction { topic: string; sides: { citation: number; position: string }[] }
 export type FactVerdict = "supported" | "contradicted" | "mixed" | "insufficient";
@@ -242,6 +249,12 @@ export const getRun = (id: string) => req<ResearchRun>(`/research/${id}`);
 export const getRuns = async (projectId: string) => (await req<{ items: ResearchRun[] }>(`/projects/${projectId}/research`)).items;
 export const approvePlan = (id: string, subquestions: string[]) =>
   req<ResearchRun>(`/research/${id}/approve`, { method: "POST", body: JSON.stringify({ subquestions }) });
+export const editClaim = (id: string, i: number, text: string) =>
+  req<ResearchRun>(`/research/${id}/claims/${i}`, { method: "PATCH", body: JSON.stringify({ text }) });
+export const reverifyRun = (id: string) => req<ResearchRun>(`/research/${id}/reverify`, { method: "POST" });
+export interface ReportVersion { version: number; saved_at: string; status: string; answer: string }
+export const getVersions = (id: string) => req<{ items: ReportVersion[]; current: number }>(`/research/${id}/versions`);
+export const restoreVersion = (id: string, v: number) => req<ResearchRun>(`/research/${id}/versions/${v}/restore`, { method: "POST" });
 export const cancelRun = (id: string) => req<ResearchRun>(`/research/${id}/cancel`, { method: "POST" });
 
 /** Replays the run's saved events, then follows it live. EventSource resumes with Last-Event-ID if the line drops. */

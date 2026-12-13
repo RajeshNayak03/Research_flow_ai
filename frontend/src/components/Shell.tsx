@@ -3,7 +3,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import {
-  BarChart3, BookMarked, ChevronRight, FileText, FolderKanban, Gauge, Home, LibraryBig, LogOut, Menu, Moon, Network,
+  BarChart3, FlaskConical, BookMarked, ChevronRight, FileText, FolderKanban, Gauge, Home, LibraryBig, LogOut, Menu, Moon, Network,
   PanelLeftClose, PanelLeftOpen, Plus, ScrollText, Search, Settings, Sun, User, X,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
@@ -26,6 +26,7 @@ const NAV: { group: string; items: { href: string; label: string; icon: ReactNod
   { group: "Analysis", items: [
     { href: "/app/graph", label: "Knowledge graph", icon: <Network /> },
     { href: "/app/data", label: "Data analysis", icon: <BarChart3 /> },
+    { href: "/app/evaluation", label: "Evaluation", icon: <FlaskConical /> },
   ] },
   { group: "Account", items: [
     { href: "/app/usage", label: "Usage", icon: <Gauge /> },
@@ -36,7 +37,7 @@ const NAV: { group: string; items: { href: string; label: string; icon: ReactNod
 const LABELS: Record<string, string> = {
   app: "Dashboard", research: "Research", new: "New research", projects: "Projects", library: "Library", reports: "Reports",
   sources: "Sources", literature: "Literature review", citations: "Citation manager", graph: "Knowledge graph", data: "Data analysis",
-  usage: "Usage", settings: "Settings",
+  usage: "Usage", settings: "Settings", evaluation: "Evaluation",
 };
 
 function Breadcrumbs({ path }: { path: string }) {

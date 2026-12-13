@@ -360,3 +360,12 @@ export interface MemoryTurn { id: string; role: "user" | "assistant"; content: s
 export const getMemory = (projectId: string) => req<{ items: MemoryTurn[]; limit: number }>(`/projects/${projectId}/memory`);
 export const forgetTurn = (projectId: string, messageId: string) => req<void>(`/projects/${projectId}/memory/${messageId}`, { method: "DELETE" });
 export const clearMemory = (projectId: string) => req<void>(`/projects/${projectId}/memory`, { method: "DELETE" });
+
+/** Offline evaluation runs saved in ai_engine/evaluation/results (workflow §17). */
+export interface EvalRun {
+  file: string; kind: "retrieval" | "answers" | "scifact"; date?: string; k: number; questions?: number; claims?: number; abstracts?: number;
+  no_answer_questions?: number; gold_labels?: Record<string, number>; dataset?: string;
+  embed_model?: string; rerank_model?: string; device?: string; prompt_version?: string;
+  results: Record<string, Record<string, number | Record<string, number>>>;
+}
+export const getEvaluation = () => req<{ items: EvalRun[]; prompt_version: string }>("/evaluation");

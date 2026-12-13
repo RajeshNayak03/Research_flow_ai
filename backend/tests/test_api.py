@@ -534,3 +534,12 @@ def test_scanned_pdf_is_ocrd_and_low_confidence_is_flagged(client, monkeypatch):
     assert client.get(f"/api/v1/documents/{did}/pages/1").json()["ocr_confidence"] == 62.0
     r = client.post("/api/v1/chat", json={"project_id": pid, "message": ASK, "mode": "document"})
     assert dict(events(r.text))["job.completed"]["citations"][0]["ocr_confidence"] == 62.0
+
+
+def test_evaluation_results_are_listed_without_rows(client):
+    assert client.get("/api/v1/evaluation").status_code == 401
+    signup(client)
+    out = client.get("/api/v1/evaluation").json()
+    assert out["items"] and len(out["prompt_version"]) == 10
+    assert all("rows" not in r and r["kind"] in ("retrieval", "answers", "scifact") for r in out["items"])
+    assert {r["kind"] for r in out["items"]} >= {"retrieval", "answers"}

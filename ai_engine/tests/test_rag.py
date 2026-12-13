@@ -73,3 +73,11 @@ def test_no_history_means_no_rewrite_call(eng, pdf, fake_llm):
     events = list(eng.answer_stream("p", "Which enzyme fixes carbon?"))
     assert events[0]["type"] == "evidence" and events[-1]["standalone"] is None
     assert not any("prompt" in c for c in fake_llm.calls)
+
+
+def test_prompts_are_versioned_files():
+    from ai_engine import prompts
+    from ai_engine.rag.answer import INSUFFICIENT, SYSTEM
+
+    assert len(prompts.versions()) >= 15 and len(prompts.VERSION) == 10
+    assert INSUFFICIENT in SYSTEM and not SYSTEM.endswith("\n")

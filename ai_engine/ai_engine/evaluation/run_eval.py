@@ -17,7 +17,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from .. import config
+from .. import config, prompts
 from ..ingestion import chunk_pages, parse
 from ..retrieval.hybrid import hybrid_search
 from ..rag.answer import relevant
@@ -135,7 +135,7 @@ def main():
 
     import torch
 
-    from ..retrieval.models import BGEEmbedder, BGEReranker
+    from ..retrieval.models import BGEEmbedder, BGEReranker, _embedder
     from ..retrieval.store import Store
 
     store, reranker = Store(BGEEmbedder(), path=":memory:"), BGEReranker()
@@ -146,7 +146,9 @@ def main():
                "no_answer_questions": sum(not d.get("answerable", True) for d in dataset), "chunks": len(store._project_bm25(PROJECT)[1]),
                "chunk_words": args.chunk_tokens, "embed_model": config.EMBED_MODEL,
                "rerank_model": config.RERANK_MODEL,
-               "device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
+               # the device the models actually ran on (RF_DEVICE=cpu keeps them off a GPU that exists)
+               "device": torch.cuda.get_device_name(0) if _embedder().device.type == "cuda" else "cpu",
+               "prompt_version": prompts.VERSION,
                "date": time.strftime("%Y-%m-%d"), "results": summary}
     print(json.dumps(results, indent=2))
     if args.out:

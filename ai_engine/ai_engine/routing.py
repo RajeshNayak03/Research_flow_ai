@@ -7,24 +7,11 @@ import json
 import re
 
 from .llm import complete
+from . import prompts
 
 MODES = ("quick", "document", "deep", "academic", "comparative", "technical", "fact_check", "data")
 
-_PROMPT = """Classify a research request into one mode:
-- quick: a short factual question one search can answer
-- document: answer only from the user's uploaded files ("in my files", "this paper", "the uploaded report")
-- deep: a broad question that needs several sub-questions and checked claims
-- academic: asks for scholarly papers, studies or the literature
-- comparative: compares two or more technologies, products, studies, methods or viewpoints
-- technical: about code, APIs, software documentation, algorithms or system design
-- fact_check: asks whether a specific claim or statement is true
-- data: asks to analyse a dataset, compute statistics or draw charts
-The user {docs}.
-Also extract what is stated, and list assumptions you had to make (empty if none).
-Return JSON: {{"mode": "...", "reason": "<one short sentence>", "objective": "...", "entities": ["..."],
-"timeframe": "<or empty>", "assumptions": ["..."]}}
-
-Request: {q}"""
+_PROMPT = prompts.get("route_question")
 
 _RULES = [  # first match wins; used only when the model gives no usable answer
     ("fact_check", r"^(is it true|is it a fact|fact[- ]check|verify|true or false)|\b(is (this|the|that) claim)\b"),

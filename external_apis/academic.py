@@ -166,7 +166,7 @@ _EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 def pubmed(query: str, limit: int = 10) -> list[dict]:
     """PubMed via NCBI E-utilities (no key needed at 3 requests/s): search ids, then fetch title, abstract, authors,
     year, journal and DOI. Indexed journal articles count as peer reviewed; PubMed Central copies get a link."""
-    ids = _get(f"{_EUTILS}/esearch.fcgi", db="pubmed", term=query, retmax=limit, retmode="json").json()
+    ids = _get(f"{_EUTILS}/esearch.fcgi", db="pubmed", term=query, retmax=limit, sort="relevance", retmode="json").json()
     ids = ids.get("esearchresult", {}).get("idlist", [])
     if not ids:
         return []

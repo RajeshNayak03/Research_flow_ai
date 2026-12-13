@@ -25,7 +25,7 @@ from ai_engine.discovery import ACADEMIC
 from ai_engine.ingestion.parse import LOW_OCR_CONFIDENCE
 import llm_gateway.config as gw
 
-from . import account, analysis, db as dbm, discover, export, ingest, llm, quality, rag
+from . import account, analysis, db as dbm, discover, export, graphdb, ingest, jobs, llm, quality, rag, scan
 from .account import audit, check_quota
 from .auth import COOKIE as auth_cookie, _h as auth_hash, check_password, current_user, end_session, hash_password, start_session
 from .db import (Chunk, Dataset, Document, Feedback, GraphEntity, GraphRelation, MemoryFact, Message, Note, Project,
@@ -274,6 +274,7 @@ def _delete_project(db: DB, p: Project):
     for ds in db.query(Dataset).filter_by(project_id=p.id):
         _dataset_path(ds).unlink(missing_ok=True)
     db.delete(p); db.commit()
+    graphdb.sync(pid)  # empty now: removes the projection
 
 
 # ---------- documents ----------
@@ -281,6 +282,16 @@ def _upload_path(d: Document):
     # ai_engine picks the parser (and code-aware chunking) by extension
     ext = {"pdf": ".pdf", "docx": ".docx", "txt": ".txt"}.get(d.kind) or "." + d.filename.rsplit(".", 1)[-1].lower()
     return config.DATA_DIR / "uploads" / (d.id + ext)
+
+
+def _scan(data: bytes) -> None:
+    """Refuse a file ClamAV flags, and any upload while the configured scanner can't be reached (fail closed)."""
+    try:
+        found = scan.scan(data)
+    except scan.ScanUnavailable as e:
+        raise HTTPException(503, f"Uploads are paused: the {e}. Try again shortly.")
+    if found:
+        raise HTTPException(422, f"The file was refused: the virus scanner found {found}.")
 
 
 def _remove_doc_files(d: Document):
@@ -296,6 +307,7 @@ async def upload(pid: str, file: UploadFile, tasks: BackgroundTasks, user: User 
     if len(data) > config.MAX_UPLOAD_BYTES:
         raise HTTPException(413, "File is larger than 25 MB")
     check_quota(db, user, "upload", len(data))
+    _scan(data)
     kind = ingest.detect_kind(file.filename or "", data[:8])
     if not kind:
         raise HTTPException(415, "Only PDF, DOCX, PPTX, TXT/MD and source code files are supported")
@@ -331,6 +343,7 @@ def add_url(pid: str, body: UrlIn, tasks: BackgroundTasks, user: User = Depends(
         raise HTTPException(422, msg.get(str(e), f"Couldn't fetch that URL: {e}"))
     except httpx.HTTPError as e:
         raise HTTPException(502, f"The site didn't return the page ({type(e).__name__}). Check the address and try again.")
+    _scan(data)
     host = urlsplit(body.url).hostname or "page"
     if data.startswith(b"%PDF"):
         kind, name = "pdf", (urlsplit(body.url).path.rstrip("/").rsplit("/", 1)[-1] or host)
@@ -352,7 +365,10 @@ def add_url(pid: str, body: UrlIn, tasks: BackgroundTasks, user: User = Depends(
     db.add(d); db.commit()
     _upload_path(d).parent.mkdir(parents=True, exist_ok=True)
     _upload_path(d).write_bytes(data)
-    tasks.add_task(ingest.process, d.id, str(_upload_path(d)))
+    if config.QUEUE == "celery":
+        jobs.submit(ingest.process, d.id, str(_upload_path(d)))
+    else:
+        tasks.add_task(ingest.process, d.id, str(_upload_path(d)))
     return {**doc_out(d), "duplicate": False}
 
 
@@ -374,6 +390,7 @@ def delete_document(did: str, req: Request, user: User = Depends(current_user), 
     audit(db, user.id, "document.deleted", req, document=d.filename)
     _remove_doc_files(d)
     db.delete(d); db.commit()
+    graphdb.sync(d.project_id)  # its relations went with it
 
 
 @api.get("/documents/{did}/pages/{page}")
@@ -844,6 +861,7 @@ def _emit(rid: str, event: dict) -> None:
             s.commit()
 
 
+@jobs.job
 def _plan_job(rid: str, question: str, mode: str = "deep") -> None:
     plan = ai_engine.plan_research(question, mode)  # [] when no model answered; the user can still write their own
     _update_run(rid, {"planning"}, status="awaiting_approval", plan=plan,
@@ -875,8 +893,30 @@ def _wait_for_documents(rid: str, pid: str, doc_ids: list[str] | None, cancel: t
 
 
 def _start_worker(rid: str, resume: bool = False) -> None:
+    if config.QUEUE == "celery":
+        return jobs.submit(queued_research_job, rid, resume)
     _cancels[rid] = cancel = threading.Event()
     threading.Thread(target=_research_job, args=(rid, cancel, resume), daemon=True).start()
+
+
+@jobs.job
+def queued_research_job(rid: str, resume: bool = False) -> None:
+    """A research run on a queue worker, where the API's cancel event can't reach: the run's own status in the
+    database is watched instead, and a cancel shows up there within two seconds."""
+    cancel, done = threading.Event(), threading.Event()
+
+    def watch():
+        while not done.wait(2):
+            with dbm.SessionLocal() as s:
+                r = s.get(ResearchRun, rid)
+                if r is None or r.status == "cancelled":
+                    cancel.set()
+                    return
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        _research_job(rid, cancel, resume)
+    finally:
+        done.set()
 
 
 TRANSIENT = (llm.ModelUnavailable, ConnectionError, TimeoutError)
@@ -1050,7 +1090,7 @@ def start_research(body: ResearchIn, user: User = Depends(current_user), db: DB 
     if body.mode == "fact_check":
         _start_worker(r.id)
     else:
-        threading.Thread(target=_plan_job, args=(r.id, r.question, body.mode), daemon=True).start()
+        jobs.submit(_plan_job, r.id, r.question, body.mode)
     return run_out(r)
 
 
@@ -1220,6 +1260,7 @@ class ExtractIn(BaseModel):
     redo: bool = False
 
 
+@jobs.job
 def _extract_job(pid: str, doc_ids: list[str], allow_cloud: bool) -> None:
     for did in doc_ids:  # one at a time: the local model handles one request well, not ten
         with dbm.SessionLocal() as s:
@@ -1249,8 +1290,7 @@ def extract_table(pid: str, body: ExtractIn, user: User = Depends(current_user),
         d.extraction = {"status": "running"}
     db.commit()
     if todo:
-        threading.Thread(target=_extract_job, args=(p.id, [d.id for d in todo], p.allow_cloud_for_documents),
-                         daemon=True).start()
+        jobs.submit(_extract_job, p.id, [d.id for d in todo], p.allow_cloud_for_documents)
     return {"started": len(todo)}
 
 
@@ -1385,6 +1425,7 @@ def set_criteria(pid: str, body: CriteriaIn, user: User = Depends(current_user),
     return p.criteria
 
 
+@jobs.job
 def _screen_job(pid: str, doc_ids: list[str], criteria: dict, allow_cloud: bool) -> None:
     for did in doc_ids:  # one at a time, like the comparison table: the local model handles one request well
         with dbm.SessionLocal() as s:
@@ -1415,8 +1456,7 @@ def start_screening(pid: str, body: ScreenIn, user: User = Depends(current_user)
         d.screening = {"status": "running", "decision": None}
     db.commit()
     if todo:
-        threading.Thread(target=_screen_job, args=(pid, [d.id for d in todo], p.criteria, p.allow_cloud_for_documents),
-                         daemon=True).start()
+        jobs.submit(_screen_job, pid, [d.id for d in todo], p.criteria, p.allow_cloud_for_documents)
     return {"started": len(todo)}
 
 
@@ -1441,6 +1481,7 @@ def get_screening(pid: str, user: User = Depends(current_user), db: DB = Depends
                                     "duplicate_reason": dups.get(d.id, (None, None))[1]} for d in docs]}
 
 
+@jobs.job
 def _review_job(pid: str, doc_ids: list[str], allow_cloud: bool) -> None:
     try:
         out = {"status": "done", **ai_engine.review_themes(pid, doc_ids, allow_cloud), "built_at": dbm.now().isoformat()}
@@ -1470,7 +1511,7 @@ def start_review(pid: str, body: ReviewIn, user: User = Depends(current_user), d
                             else "Themes need at least two sources.")
     p.review = {"status": "running", "sources": len(pool)}
     db.commit()
-    threading.Thread(target=_review_job, args=(pid, [d.id for d in pool], p.allow_cloud_for_documents), daemon=True).start()
+    jobs.submit(_review_job, pid, [d.id for d in pool], p.allow_cloud_for_documents)
     return {"review": p.review}
 
 
@@ -1479,6 +1520,7 @@ def get_review(pid: str, user: User = Depends(current_user), db: DB = Depends(ge
     return {"review": own_project(db, user, pid).review}
 
 
+@jobs.job
 def _integrity_job(doc_ids: list[str]) -> None:
     import external_apis
     for did in doc_ids:
@@ -1504,7 +1546,7 @@ def check_integrity(pid: str, user: User = Depends(current_user), db: DB = Depen
         d.integrity = {"status": "running"}
     db.commit()
     if todo:
-        threading.Thread(target=_integrity_job, args=([d.id for d in todo],), daemon=True).start()
+        jobs.submit(_integrity_job, [d.id for d in todo])
     return {"started": len(todo)}
 
 
@@ -1546,6 +1588,7 @@ def _graph_lookup(pid: str):
     return lambda q: kg.lookup(q, by_key)
 
 
+@jobs.job
 def _graph_job(pid: str, doc_ids: list[str] | None, allow_cloud: bool) -> None:
     def progress(done, total):
         with dbm.SessionLocal() as s:
@@ -1579,6 +1622,7 @@ def _graph_job(pid: str, doc_ids: list[str] | None, allow_cloud: bool) -> None:
                                     passage=ps["text"], char_start=ps.get("char_start"), char_end=ps.get("char_end")))
         p.graph_status = {"status": "done", "built_at": dbm.now().isoformat(), "documents": len(doc_ids) if doc_ids else None}
         s.commit()
+    graphdb.sync(pid)
 
 
 @api.post("/projects/{pid}/graph", status_code=202)
@@ -1594,7 +1638,7 @@ def build_graph(pid: str, body: GraphIn, user: User = Depends(current_user), db:
         raise HTTPException(409, "This project has no processed documents yet.")
     p.graph_status = {"status": "running", "done": 0, "total": 0}
     db.commit()
-    threading.Thread(target=_graph_job, args=(pid, body.document_ids, p.allow_cloud_for_documents), daemon=True).start()
+    jobs.submit(_graph_job, pid, body.document_ids, p.allow_cloud_for_documents)
     return {"status": p.graph_status}
 
 
@@ -1647,6 +1691,7 @@ async def upload_dataset(pid: str, file: UploadFile, user: User = Depends(curren
     if len(data) > config.MAX_UPLOAD_BYTES:
         raise HTTPException(413, "File is larger than 25 MB")
     check_quota(db, user, "upload", len(data))
+    _scan(data)
     kind = analysis.detect_kind(file.filename or "")
     if not kind or (kind == "xlsx" and not data.startswith(b"PK\x03\x04")) or (kind != "xlsx" and b"\x00" in data[:4096]):
         raise HTTPException(415, "Upload a CSV, TSV, XLSX or JSON file")

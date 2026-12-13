@@ -4,6 +4,7 @@ import ai_engine
 from ai_engine.ingestion import parse
 from ai_engine.ingestion.parse import CODE_EXT, LOW_OCR_CONFIDENCE
 
+from . import jobs
 from .db import Chunk, Document, SessionLocal
 
 
@@ -31,6 +32,7 @@ def ocr_summary(pages) -> dict | None:
             "low_confidence_pages": [p.number for p in scanned if p.ocr_confidence < LOW_OCR_CONFIDENCE]}
 
 
+@jobs.job
 def process(doc_id: str, path: str) -> None:
     """Runs as a background task. shortcut: in-process task (D-35), move to a worker queue when runs get long."""
     with SessionLocal() as db:

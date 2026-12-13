@@ -3,6 +3,7 @@ pydantic[email]>=2.7
 uvicorn[standard]>=0.30
 python-multipart>=0.0.9
 sqlalchemy>=2.0
+alembic>=1.13  # migrations, used when DATABASE_URL is PostgreSQL
 argon2-cffi>=23.1
 python-dotenv>=1.0
 # Model gateway (../llm_gateway) and RAG engine (../ai_engine)
@@ -24,5 +25,10 @@ pandas>=2.2
 scipy>=1.13
 openpyxl>=3.1
 sentence-transformers>=3.0
+# Optional, only for the switches in .env.example (install the ones you turn on):
+#   psycopg[binary]>=3.2   PostgreSQL
+#   celery[redis]>=5.4     RF_QUEUE=celery
+#   neo4j>=5.20            NEO4J_URL
+# ClamAV and Langfuse need no extra package.
 # tests
 pytest>=8.0

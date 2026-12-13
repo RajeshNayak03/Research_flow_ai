@@ -184,18 +184,34 @@ SessionLocal = sessionmaker(expire_on_commit=False)
 
 
 def init(url: str | None = None) -> None:
-    """shortcut: create_all instead of Alembic migrations, add Alembic when moving to PostgreSQL."""
+    """SQLite (default): create_all, then add new nullable columns to an older file. PostgreSQL: Alembic migrations."""
     global engine
-    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
-    engine = create_engine(url or f"sqlite:///{config.DATA_DIR / 'researchflow.db'}", connect_args={"check_same_thread": False})
+    url = url or config.DATABASE_URL
+    if url.startswith("sqlite"):
+        config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        engine = create_engine(url, connect_args={"check_same_thread": False})
 
-    @event.listens_for(engine, "connect")
-    def _fk(conn, _):  # SQLite ignores ON DELETE CASCADE unless this is on
-        conn.execute("PRAGMA foreign_keys=ON")
+        @event.listens_for(engine, "connect")
+        def _fk(conn, _):  # SQLite ignores ON DELETE CASCADE unless this is on
+            conn.execute("PRAGMA foreign_keys=ON")
 
-    Base.metadata.create_all(engine)
-    _add_missing_columns()
+        Base.metadata.create_all(engine)
+        _add_missing_columns()
+    else:
+        engine = create_engine(url, pool_pre_ping=True)
+        migrate(engine)
     SessionLocal.configure(bind=engine)
+
+
+def migrate(eng) -> None:
+    """Bring the database to the latest Alembic revision (backend/migrations)."""
+    from alembic import command
+    from alembic.config import Config
+
+    cfg = Config(str(config.ROOT / "backend" / "alembic.ini"))
+    with eng.begin() as conn:
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "head")
 
 
 def _add_missing_columns() -> None:

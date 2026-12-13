@@ -95,3 +95,27 @@ def test_rate_limited_request_is_retried_once(monkeypatch):
                                                                      status_code=200, headers={})]
     monkeypatch.setattr(httpx, "get", lambda url, **kw: replies.pop(0))
     assert academic.openalex("rag")[0]["doi"] == "10.1/abc" and not replies
+
+
+def test_updates_merge_work_and_notices_from_both_sources(monkeypatch):
+    work = {"message": {"DOI": "10.1/orig", "updated-by": [
+        {"DOI": "10.1/notice", "type": "retraction", "source": "retraction-watch", "label": "Retraction",
+         "updated": {"date-parts": [[2023, 4, 22]]}}]}}
+    notices = {"message": {"items": [
+        {"DOI": "10.1/NOTICE", "update-to": [{"DOI": "10.1/orig", "type": "retraction", "source": "publisher",
+                                              "updated": {"date-parts": [[2023, 4, 20]]}}]},
+        {"DOI": "10.1/fix", "update-to": [{"DOI": "10.1/orig", "type": "erratum"},
+                                          {"DOI": "10.1/other", "type": "retraction"}]}]}}
+    calls = []
+
+    def get(url, params=None, **kw):
+        calls.append((url, params))
+        body = notices if params and "filter" in params else work
+        return NS(json=lambda: body, raise_for_status=lambda: None, status_code=200, headers={})
+    monkeypatch.setattr(httpx, "get", get)
+    got = academic.updates("https://doi.org/10.1/ORIG".replace("ORIG", "orig"))
+    assert [(u["kind"], u["source"], u["notice_doi"]) for u in got] == [
+        ("retraction", "retraction-watch", "10.1/notice"), ("retraction", "publisher", "10.1/notice"),
+        ("correction", "publisher", "10.1/fix")]
+    assert got[0]["date"] == "2023-04-22"
+    assert calls[1][1]["filter"] == "updates:10.1/orig"

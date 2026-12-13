@@ -96,6 +96,38 @@ def crossref(query: str, limit: int = 10) -> list[dict]:
     return out
 
 
+_UPDATE_KIND = {"retraction": "retraction", "withdrawal": "retraction", "removal": "retraction",
+                "expression_of_concern": "concern", "expression-of-concern": "concern",
+                "correction": "correction", "erratum": "correction", "corrigendum": "correction", "addendum": "correction"}
+
+
+def _update(u: dict, notice: str | None = None) -> dict:
+    date = (u.get("updated") or {}).get("date-parts") or [[None]]
+    kind = str(u.get("type") or "").lower()
+    return {"kind": _UPDATE_KIND.get(kind, "other"), "type": kind, "label": u.get("label") or kind.replace("_", " ").title(),
+            "source": u.get("source") or "publisher", "notice_doi": (notice or u.get("DOI") or "").lower() or None,
+            "date": "-".join(f"{x:02d}" for x in date[0] if isinstance(x, int)) or None}
+
+
+def updates(doi: str) -> list[dict]:
+    """Retractions, corrections and expressions of concern recorded against a DOI in Crossref, from the publisher
+    or Retraction Watch: [{kind: retraction|correction|concern|other, type, label, source, notice_doi, date}].
+    Reads the work's own updated-by list and the notices that point at it (filter=updates:DOI). Empty if none."""
+    doi = doi.lower().removeprefix("https://doi.org/")
+    found = []
+    work = _get(f"https://api.crossref.org/works/{doi}").json()["message"]
+    found += [_update(u) for u in work.get("updated-by", []) if isinstance(u, dict)]
+    for it in _get("https://api.crossref.org/works", filter=f"updates:{doi}", rows=20).json()["message"]["items"]:
+        found += [_update(u, it.get("DOI")) for u in it.get("update-to", [])
+                  if isinstance(u, dict) and str(u.get("DOI", "")).lower() == doi]
+    seen, out = set(), []
+    for u in found:  # the same notice can come from the work, the notice and both sources
+        if (key := (u["kind"], u["notice_doi"], u["source"])) not in seen:
+            seen.add(key)
+            out.append(u)
+    return out
+
+
 _ATOM = {"a": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
 
 

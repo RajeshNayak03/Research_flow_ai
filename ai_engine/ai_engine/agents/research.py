@@ -303,7 +303,7 @@ def report(state: State, exhausted: str | None = None) -> dict:
     table = state.get("comparison")
     contra_ids |= {i for c in (table or {}).get("cells", []) for i in c["evidence_ids"]}
     extra = contra_ids - {c["evidence_id"] for c in r["citations"]}
-    keep = ("evidence_id", "doc_id", "title", "page", "text", "char_start", "char_end", "score")
+    keep = ("evidence_id", "doc_id", "title", "page", "text", "char_start", "char_end", "score", "ocr_confidence")
     return {
         "question": state["question"],
         "status": status,

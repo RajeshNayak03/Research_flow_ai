@@ -6,6 +6,7 @@ from . import config, routing
 from .agents import evidence as checks, graph as kg
 from .agents import budget as budgets
 from .agents import review as lit
+from .agents.verify import verify_claims
 from .agents.research import MAX_EVIDENCE, Cancelled, build_graph, propose_plan, report
 from .ingestion import IngestError, chunk_code, chunk_pages, parse
 from .ingestion.parse import CODE_EXT
@@ -263,5 +264,5 @@ def screen_document(project_id: str, doc_id: str, title: str, inclusion: list[st
             "evidence": _public(by_id[out["evidence_id"]]) if out["evidence_id"] else None}
 
 
-__all__ = ["route_question", "build_knowledge_graph", "check_fact", "review_themes", "screen_document", "extract_paper", "Cancelled", "IngestError", "configure", "ingest_document", "ingest_pages", "delete_document", "search", "answer",
+__all__ = ["verify_claims", "route_question", "build_knowledge_graph", "check_fact", "review_themes", "screen_document", "extract_paper", "Cancelled", "IngestError", "configure", "ingest_document", "ingest_pages", "delete_document", "search", "answer",
            "answer_stream", "plan_research", "run_research"]

@@ -119,6 +119,7 @@ class ResearchRun(Base):
     plan: Mapped[list | None] = mapped_column(JSON, nullable=True)  # sub-questions; None until the planner answers
     events: Mapped[list] = mapped_column(JSON, default=list)  # progress events of the current attempt, in order
     result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    versions: Mapped[list | None] = mapped_column(JSON, nullable=True)  # earlier results, saved before each edit
     error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 

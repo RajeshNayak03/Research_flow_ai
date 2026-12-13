@@ -8,8 +8,8 @@ import { RUN_FINISHED, exportUrl, getRun, type ExportFormat } from "@/lib/api";
 
 const FORMATS: [ExportFormat, string][] = [["pdf", "PDF"], ["docx", "Word"], ["md", "Markdown"], ["html", "HTML"], ["bib", "BibTeX"], ["ris", "RIS"]];
 
-/** The server-built report of a completed run: preview plus downloads. Built from the saved, verified result only,
- *  so what you export is exactly what was checked (editing would invalidate the claim checks). */
+/** The server-built report of a completed run: preview plus downloads. Built from the saved result, including the
+ *  user's edits (made on the run page); edited claims that were not re-checked are listed under limitations. */
 export default function RunReport() {
   const { id, reportId } = useParams<{ id: string; reportId: string }>();
   const run = useQuery({ queryKey: ["run", reportId], queryFn: () => getRun(reportId), retry: false });

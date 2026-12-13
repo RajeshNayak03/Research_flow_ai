@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, CheckCircle2, FileText, Loader2, Plus, RotateCcw, Square, Trash2 } from "lucide-react";
 import { Badge, Button, ButtonLink, Card, StateView, Toast, cx, inputCls } from "@/components/ui";
 import { ResultView } from "@/components/LiveAnswer";
-import { RUN_ACTIVE, RUN_FINISHED, approvePlan, cancelRun, getProject, getRun, startResearch, watchRun, type ProgressEvent, type ResearchRun, type RunMode } from "@/lib/api";
+import { RUN_ACTIVE, RUN_FINISHED, approvePlan, cancelRun, editClaim, getVersions, restoreVersion, reverifyRun, getProject, getRun, startResearch, watchRun, type ProgressEvent, type ResearchRun, type RunMode } from "@/lib/api";
 import { useApp, type Session } from "@/lib/store";
 import { useToast } from "@/lib/use-toast";
 
@@ -61,6 +61,7 @@ export function ResearchRunView({ runId }: { runId: string }) {
   if (q.isLoading) return <StateView state="loading" />;
   if (!run) return <StateView state="denied" action={<ButtonLink href="/app/research/new" variant="secondary">Start a new research task</ButtonLink>} />;
 
+  const editable = !!run && ["completed", "partial"].includes(run.status) && (run.result?.claims.length ?? 0) > 0;
   const act = async (p: () => Promise<ResearchRun>) => {
     setBusy(true);
     try { setRun(await p()); } catch (e) { show((e as Error).message); } finally { setBusy(false); }
@@ -119,7 +120,9 @@ export function ResearchRunView({ runId }: { runId: string }) {
           {run.result.budget_exhausted && <span className="text-warn"> Stopped early: {run.result.budget_exhausted}.</span>}</p>
       )}
 
-      {run.result && <ResultView r={run.result} body={run.result.answer} meta={run.result} question={run.question} projectId={run.project_id} />}
+      {run.result && <ResultView r={run.result} body={run.result.answer} meta={run.result} question={run.question} projectId={run.project_id}
+        edit={editable ? { busy, save: (i, text) => act(() => editClaim(run.id, i, text)) } : undefined} />}
+      {editable && <ReportVersions run={run} busy={busy} act={act} />}
       {RUN_FINISHED.includes(run.status) && (
         <div className="flex justify-end">
           <ButtonLink href={`/app/projects/${run.project_id}/reports/${run.id}`}><FileText className="size-4" /> Report and export</ButtonLink>
@@ -129,6 +132,31 @@ export function ResearchRunView({ runId }: { runId: string }) {
       <p className="text-sm text-muted"><Link href={`/app/projects/${run.project_id}`} className="underline">Back to project</Link></p>
       <Toast message={toast} />
     </div>
+  );
+}
+
+/* Report editing (workflow §15): edited claims stay flagged until re-checked; every change keeps the previous version. */
+function ReportVersions({ run, busy, act }: { run: ResearchRun; busy: boolean; act: (p: () => Promise<ResearchRun>) => Promise<void> }) {
+  const edited = run.result!.claims.filter((c) => c.verdict === "edited").length;
+  const versions = useQuery({ queryKey: ["versions", run.id, run.result!.answer, edited], queryFn: () => getVersions(run.id) });
+  const items = versions.data?.items ?? [];
+  if (!edited && !items.length) return <p className="text-xs text-muted">You can edit or remove a claim with its pencil button. Edited claims are checked again against their sources before they count as verified.</p>;
+  return (
+    <Card className="flex flex-col gap-3">
+      {edited > 0 && <div className="flex flex-wrap items-center gap-3">
+        <p className="text-sm text-warn">{edited} edited claim{edited > 1 ? "s are" : " is"} not checked against the sources yet.</p>
+        <Button disabled={busy} onClick={() => act(() => reverifyRun(run.id))}>{busy ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle2 className="size-4" />} Re-check edited claims</Button>
+      </div>}
+      {items.length > 0 && <details>
+        <summary className="cursor-pointer text-sm font-medium">Version {versions.data!.current} · {items.length} earlier version{items.length > 1 ? "s" : ""}</summary>
+        <ul className="mt-2 divide-y divide-line text-sm">{[...items].reverse().map((v) => (
+          <li key={v.version} className="flex items-start gap-3 py-2">
+            <span className="shrink-0 text-muted">v{v.version} · {new Date(v.saved_at).toLocaleString()}</span>
+            <span className="line-clamp-2 min-w-0 flex-1">{v.answer || "(no findings)"}</span>
+            <Button variant="ghost" disabled={busy} onClick={() => act(() => restoreVersion(run.id, v.version))}>Restore</Button>
+          </li>))}</ul>
+      </details>}
+    </Card>
   );
 }
 

@@ -273,6 +273,7 @@ def _delete_project(db: DB, p: Project):
         _remove_doc_files(d)
     for ds in db.query(Dataset).filter_by(project_id=p.id):
         _dataset_path(ds).unlink(missing_ok=True)
+    pid = p.id
     db.delete(p); db.commit()
     graphdb.sync(pid)  # empty now: removes the projection
 
@@ -323,12 +324,20 @@ async def upload(pid: str, file: UploadFile, tasks: BackgroundTasks, user: User 
     db.add(d); db.commit()
     _upload_path(d).parent.mkdir(parents=True, exist_ok=True)
     _upload_path(d).write_bytes(data)
-    tasks.add_task(ingest.process, d.id, str(_upload_path(d)))
+    _ingest(tasks, d)
     return {**doc_out(d), "duplicate": False}
 
 
 class UrlIn(BaseModel):
     url: str = Field(min_length=8, max_length=2000)
+
+
+def _ingest(tasks: BackgroundTasks, d: Document):
+    """Parse and index in a worker when the Celery queue is on, else in this process after the response."""
+    if config.QUEUE == "celery":
+        jobs.submit(ingest.process, d.id, str(_upload_path(d)))
+    else:
+        tasks.add_task(ingest.process, d.id, str(_upload_path(d)))
 
 
 @api.post("/projects/{pid}/documents/url", status_code=202)
@@ -365,10 +374,7 @@ def add_url(pid: str, body: UrlIn, tasks: BackgroundTasks, user: User = Depends(
     db.add(d); db.commit()
     _upload_path(d).parent.mkdir(parents=True, exist_ok=True)
     _upload_path(d).write_bytes(data)
-    if config.QUEUE == "celery":
-        jobs.submit(ingest.process, d.id, str(_upload_path(d)))
-    else:
-        tasks.add_task(ingest.process, d.id, str(_upload_path(d)))
+    _ingest(tasks, d)
     return {**doc_out(d), "duplicate": False}
 
 

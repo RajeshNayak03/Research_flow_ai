@@ -616,3 +616,12 @@ def test_year_filters_limit_the_projects_own_sources(client):
     assert main._in_years(pid, None, {}) is None
     assert sorted(main._in_years(pid, None, {"year_from": 2015})) == sorted([ids["new"], ids["upload"]])
     assert main._in_years(pid, [ids["old"], ids["new"]], {"year_to": 2010}) == [ids["old"]]
+
+
+def test_evaluation_results_are_listed_without_rows(client):
+    assert client.get("/api/v1/evaluation").status_code == 401
+    signup(client)
+    out = client.get("/api/v1/evaluation").json()
+    assert out["items"] and len(out["prompt_version"]) == 10
+    assert all("rows" not in r and r["kind"] in ("retrieval", "answers", "scifact") for r in out["items"])
+    assert {r["kind"] for r in out["items"]} >= {"retrieval", "answers"}

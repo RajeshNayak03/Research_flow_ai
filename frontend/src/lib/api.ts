@@ -427,3 +427,12 @@ export const getFacts = (projectId: string) => req<{ items: Fact[]; limit: numbe
 export const addFact = (projectId: string, text: string) => req<Fact>(`/projects/${projectId}/facts`, { method: "POST", body: JSON.stringify({ text }) });
 export const editFact = (id: string, text: string) => req<Fact>(`/facts/${id}`, { method: "PATCH", body: JSON.stringify({ text }) });
 export const deleteFact = (id: string) => req<void>(`/facts/${id}`, { method: "DELETE" });
+
+/** Offline evaluation runs saved in ai_engine/evaluation/results (workflow §17). */
+export interface EvalRun {
+  file: string; kind: "retrieval" | "answers" | "scifact"; date?: string; k: number; questions?: number; claims?: number; abstracts?: number;
+  no_answer_questions?: number; gold_labels?: Record<string, number>; dataset?: string;
+  embed_model?: string; rerank_model?: string; device?: string; prompt_version?: string;
+  results: Record<string, Record<string, number | Record<string, number>>>;
+}
+export const getEvaluation = () => req<{ items: EvalRun[]; prompt_version: string }>("/evaluation");

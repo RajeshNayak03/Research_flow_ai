@@ -78,3 +78,35 @@ def test_no_answer_questions_score_abstention_not_recall(fake_llm):
     fake_llm.answer_text = "INSUFFICIENT_EVIDENCE"
     res, _ = run_eval.evaluate(store, OverlapReranker(), sample, k=5, llm=True)
     assert res["hybrid"]["no_answer_abstained"] == 1.0 and res["hybrid"]["abstention_accuracy"] == 0.5
+
+
+SCIFACT_CORPUS = [
+    {"doc_id": 1, "title": "Aspirin and stroke", "abstract": ["Daily aspirin lowered the rate of ischemic stroke in adults.", "The effect was small."]},
+    {"doc_id": 2, "title": "Vitamin D trial", "abstract": ["Vitamin D supplements did not reduce fractures in older women."]},
+    {"doc_id": 3, "title": "Unrelated", "abstract": ["Soil bacteria fix nitrogen in legume roots."]},
+    {"doc_id": 4, "title": "Also unrelated", "abstract": ["Comets carry water ice through the solar system."]},
+]
+SCIFACT_CLAIMS = [
+    {"id": 1, "claim": "Aspirin lowers ischemic stroke rate.", "evidence": {"1": [{"sentences": [0], "label": "SUPPORT"}]}, "cited_doc_ids": [1]},
+    {"id": 2, "claim": "Vitamin D supplements reduce fractures.", "evidence": {"2": [{"sentences": [0], "label": "CONTRADICT"}]}, "cited_doc_ids": [2]},
+    {"id": 3, "claim": "Coffee prevents migraine.", "evidence": {}, "cited_doc_ids": [3]},
+]
+
+
+def test_scifact_scores_documents_and_fact_check_labels(fake_llm):
+    from ai_engine.evaluation import scifact
+
+    assert [scifact.gold_label(c) for c in SCIFACT_CLAIMS] == ["supported", "contradicted", "insufficient"]
+    assert {d["doc_id"] for d in scifact.subset(SCIFACT_CORPUS, SCIFACT_CLAIMS[:1], docs=2)} >= {1}
+    assert len(scifact.subset(SCIFACT_CORPUS, SCIFACT_CLAIMS[:1], docs=2)) == 2
+    store = Store(HashEmbedder(), path=":memory:")
+    scifact.load(store, SCIFACT_CORPUS, 400)
+    fake_llm.relation = "supports"
+    res, rows = scifact.evaluate(store, OverlapReranker(), SCIFACT_CLAIMS, k=2, llm=True)
+    m = res["bm25"]
+    assert m["recall@k"] == 1.0 and m["mrr"] == 1.0  # both claims with evidence find their abstract first
+    assert sum("recall@k" in r for r in rows) == 2 * 4  # the NEI claim is not scored for retrieval
+    # The fake model says "supports" for every passage. BM25 finds nothing for the NEI claim, so it is
+    # (rightly) insufficient there; dense retrieval always returns passages, which the fake then "supports".
+    assert m["judged"] == 3 and m["label_accuracy"] == 0.667 and m["confusion"]["insufficient->insufficient"] == 1
+    assert res["dense"]["label_accuracy"] == 0.333 and res["dense"]["confusion"]["contradicted->supported"] == 1

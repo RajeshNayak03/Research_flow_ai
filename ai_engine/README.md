@@ -79,6 +79,30 @@ Measured on the owner's laptop (RTX 3050 6 GB) with the code on `main` plus this
 
 **Limits, stated plainly:** one person wrote both the notes and the questions, so this is a regression benchmark, not the human-validated 100–300 question benchmark the workflow asks for (§16, D-26). Recall is near its ceiling for three methods, so MRR is the more informative column. The benchmark now adds 60 answerable and 26 no-answer questions with NDCG@k, Precision@k and abstention accuracy (same author, so the same caveat applies); its retrieval results are above. There are still no multilingual or adversarial questions and no citation precision. The next step is a public set such as SciFact or QASPER (D-26) through `--corpus/--dataset`.
 
+### Full benchmark with answers (measured 2026-12-13)
+
+All 152 questions, k = 5, on the owner's laptop. Answers came from Gemini Flash-Lite, with Qwen 2.5 7B as the fallback. Retrieval ran on the CPU so Qwen could keep the GPU, so these latencies are CPU latencies. Recall, MRR and nDCG matched the GPU retrieval run: hybrid + reranker was best, with recall 0.980 and MRR 0.972.
+
+| Method | Faithfulness | Abstention accuracy | Answered / not enough evidence | p50 latency (CPU) |
+|---|---|---|---|---|
+| Keyword (BM25) | 0.918 | 0.961 | 120 / 32 | 0.5 ms |
+| Vector (BGE-M3) | 0.913 | 0.974 | 122 / 30 | 162 ms |
+| Hybrid (RRF) | 0.917 | 0.987 | 124 / 28 | 144 ms |
+| Hybrid + reranker | 0.915 | 0.967 | 121 / 31 | 4.2 s |
+
+- Every method refused all 26 no-answer questions. Abstention accuracy is below 1 only because some answerable questions were refused: 6 with BM25, 4 dense, 2 hybrid and 5 hybrid + reranker.
+- 79 to 82% of answers were fully scored, meaning they were answered, cited and checked. About 104 answers per method came from Gemini and the rest from Qwen. For hybrid + reranker, the reranker blocked some questions before any model was asked.
+- The reranker took 4.2 s on the CPU in this pass, against about 0.6 s on the GPU.
+- The result files are on the laptop and are not in `evaluation/results/` yet. Earlier runs recorded the GPU name as the device even when retrieval ran on the CPU. `device` now records where the models actually ran, and every run also records `prompt_version`.
+
+### SciFact (public, expert-annotated)
+
+`python -m ai_engine.evaluation.scifact [--claims N] [--docs N] [--llm] [--out file.json]` downloads SciFact (Wadden et al., 2020, CC BY-NC 2.0) once into `~/.cache/researchflow/scifact`. It indexes the 5,183 abstracts and runs the 300 dev claims through the same four retrieval methods. Retrieval is scored per document: the hit must be an abstract annotated as evidence. With `--llm`, each claim is also fact-checked against its top-k passages, and the label (supported, contradicted or insufficient) is compared with the gold label. The dev set has 124 supported, 64 contradicted and 112 insufficient claims. It has not been run with the real models yet.
+
+### Prompts
+
+Every model prompt is a text file in `ai_engine/prompts/`. `prompts.VERSION` is a hash of all of them. It is saved with every evaluation run and every research report, and shown on the Evaluation page, so a result can be traced to the prompts that produced it.
+
 ## Tests
 
 `pytest ai_engine/tests` runs the whole pipeline with a hashed bag-of-words embedder, a word-overlap reranker and a scripted LLM, so it needs no GPU, downloads or API key.

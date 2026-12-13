@@ -1,0 +1,3 @@
+Write one short paragraph (at most 80 words) that a research paper might contain if it answered the
+question below. Use the vocabulary such a paper would use. It is only used to search, so a guess is fine.
+Return JSON: {{"passage": "..."}}. Question: {q}

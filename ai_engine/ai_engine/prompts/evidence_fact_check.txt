@@ -1,0 +1,8 @@
+For each passage, decide whether it supports the claim, contradicts it, or is neutral (unrelated or
+not enough to judge). {note}
+Return JSON: {{"labels": [{{"evidence_id": "E1", "relation": "supports|contradicts|neutral",
+"rationale": "<one short sentence>"}}]}}
+
+Claim: {claim}
+
+{items}

@@ -83,3 +83,11 @@ def test_hyde_passage_is_an_extra_search_query_only_when_enabled(monkeypatch):
     assert rewrite.rewrite_query("What do transformers use?", hyde=False) == ["What do transformers use?", "q2"]
     assert rewrite.rewrite_query("What do transformers use?", hyde=True) == ["What do transformers use?", "q2",
                                                                             "Transformers use self attention."]
+
+
+def test_prompts_are_versioned_files():
+    from ai_engine import prompts
+    from ai_engine.rag.answer import INSUFFICIENT, SYSTEM
+
+    assert len(prompts.versions()) >= 15 and len(prompts.VERSION) == 10
+    assert INSUFFICIENT in SYSTEM and not SYSTEM.endswith("\n")

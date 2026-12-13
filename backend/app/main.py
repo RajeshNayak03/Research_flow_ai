@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session as DB
 
 from . import config  # first: puts ai_engine and the repo root on sys.path
 import ai_engine
-from ai_engine import discovery
+from ai_engine import discovery, prompts
 from ai_engine.discovery import ACADEMIC
 from ai_engine.ingestion.parse import LOW_OCR_CONFIDENCE
 import llm_gateway.config as gw
@@ -977,7 +977,7 @@ def _research_result(pid: str, item: dict) -> dict:
                                        "text": rag.number_claim(c["text"], ids),
                                        "citations": [ids[i] for i in c["evidence_ids"] if i in ids]} for c in table["cells"]]}
     return _save(pid, "deep", text, cites, item.get("model"), item["status"], claims=claims,
-                 budget=item.get("budget"), budget_exhausted=item.get("budget_exhausted"),
+                 budget=item.get("budget"), prompt_version=item.get("prompt_version"), budget_exhausted=item.get("budget_exhausted"),
                  limitations=item.get("limitations", []) + _ocr_note(cites) + _integrity_notes(cites) + independence,
                  contradictions=contradictions,
                  comparison=comparison)
@@ -1739,6 +1739,24 @@ def dataset_summary(did: str, user: User = Depends(current_user), db: DB = Depen
 
 
 # ---------- usage ----------
+EVAL_RESULTS = config.ROOT / "ai_engine" / "ai_engine" / "evaluation" / "results"
+
+
+@api.get("/evaluation")
+def evaluation_results(user: User = Depends(current_user)):
+    """Saved offline evaluation runs (ai_engine/evaluation/results), newest first, without per-question rows."""
+    items = []
+    for f in sorted(EVAL_RESULTS.glob("*.json"), reverse=True):
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        d.pop("rows", None)
+        items.append({"file": f.name, "kind": "scifact" if "SciFact" in str(d.get("dataset", "")) else
+                      "answers" if any("faithfulness" in m for m in (d.get("results") or {}).values()) else "retrieval", **d})
+    return {"items": items, "prompt_version": prompts.VERSION}
+
+
 @api.get("/usage")
 def usage(user: User = Depends(current_user), db: DB = Depends(get_db)):
     today = datetime.combine(datetime.now(timezone.utc).date(), time.min, tzinfo=timezone.utc)

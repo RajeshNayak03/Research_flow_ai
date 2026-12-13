@@ -5,37 +5,15 @@ import numpy as np
 
 from ..rag.citations import cited_ids, strip_invalid
 from .evidence import DATA_NOTE, _ask, _items
+from .. import prompts
 
 MAX_THEMES = 6
 
-_NAME = """Each group below holds passages from different sources that are about a similar topic. For each group,
-give a short theme name (2 to 6 words) and a one or two sentence summary of what the sources say, citing passages
-like [E1]. Cite only passages from that group. {note}
-Return JSON: {{"themes": [{{"group": 1, "name": "...", "summary": "... [E1]"}}]}}
+_NAME = prompts.get("review_name_themes")
 
-{groups}"""
+_GAPS = prompts.get("review_gaps")
 
-_GAPS = """These are the themes found in {n} sources of a literature review. Suggest up to 4 research gaps: questions
-or angles these sources leave open (a population, method, setting or outcome they don't cover, or a theme only one
-source addresses). Base each gap only on the themes below. {note}
-Return JSON: {{"gaps": [{{"gap": "<one sentence>", "why": "<which themes show it, short>", "themes": [1, 2]}}]}}
-
-{themes}"""
-
-_SCREEN = """Screen this source for a literature review against the criteria. Decide "include" if it meets every
-inclusion criterion and no exclusion criterion, "exclude" if it clearly fails one (name it), and "unsure" if the
-passages don't say enough. Cite the passage your decision rests on. {note}
-Return JSON: {{"decision": "include|exclude|unsure", "criterion": "<the criterion that decided it, copied>",
-"reason": "<one short sentence>", "evidence_id": "E1"}}
-
-Inclusion criteria:
-{inc}
-Exclusion criteria:
-{exc}
-
-Source: {title}
-
-{items}"""
+_SCREEN = prompts.get("review_screen")
 
 
 def cluster(vectors: list[list[float]], k: int) -> list[int]:

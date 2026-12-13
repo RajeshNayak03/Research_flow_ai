@@ -68,12 +68,12 @@ export interface DocSource {
   provider: string; url: string | null; doi: string | null; authors: string[]; year: number | null; venue: string | null;
   is_preprint: boolean; peer_reviewed: boolean | null; license: string | null; full_text: boolean; query: string; retrieved_at: string;
 }
-interface ApiDoc { id: string; project_id: string; filename: string; kind: "pdf" | "docx" | "pptx" | "txt" | "code" | "paper" | "web"; size: number; status: string; error: string; pages: number; source: DocSource | null; ocr: OcrInfo | null; created_at: string }
-const STATUS: Record<string, DocStatus> = { queued: "uploaded", parsing: "parsing", embedding: "indexing", ready: "ready", failed: "failed" };
+interface ApiDoc { id: string; project_id: string; filename: string; kind: "pdf" | "docx" | "pptx" | "txt" | "code" | "paper" | "web"; size: number; status: string; error: string; pages: number; source: DocSource | null; ocr: OcrInfo | null; created_at: string; version?: number; replaces?: string | null }
+const STATUS: Record<string, DocStatus> = { queued: "uploaded", parsing: "parsing", embedding: "indexing", ready: "ready", failed: "failed", superseded: "superseded" };
 /** Scanned pages read with OCR; mean word confidence 0-100. Pages under LOW_OCR are worth checking against the original. */
 export interface OcrInfo { pages: number[]; mean_confidence: number; low_confidence_pages: number[] }
 export const LOW_OCR = 80;
-export type RealDoc = SourceDoc & { error: string; pageCount: number; source: DocSource | null; ocr: OcrInfo | null; ocrByPage: Record<number, number> };
+export type RealDoc = SourceDoc & { version: number; replaces: string | null; error: string; pageCount: number; source: DocSource | null; ocr: OcrInfo | null; ocrByPage: Record<number, number> };
 const PROVIDER: Record<string, string> = { openalex: "OpenAlex", crossref: "Crossref", arxiv: "arXiv", semantic_scholar: "Semantic Scholar", pubmed: "PubMed", web: "Web search", url: "a link you added" };
 const sourceType = (s: DocSource): SourceDoc["sourceType"] =>
   s.provider === "web" || s.provider === "url" ? "Web" : s.is_preprint ? "Preprint" : s.peer_reviewed ? "Peer-reviewed" : "Report";
@@ -84,6 +84,7 @@ const toDoc = (d: ApiDoc): RealDoc => {
     venue: s ? [s.venue, `via ${PROVIDER[s.provider] ?? s.provider}`, s.full_text ? "full text" : "abstract only"].filter(Boolean).join(" · ") : "Uploaded document",
     doi: s?.doi ?? undefined, url: s?.url ?? undefined,
     kind: d.kind, sourceType: s ? sourceType(s) : "Upload", status: STATUS[d.status] ?? "uploaded",
+    version: d.version ?? 1, replaces: d.replaces ?? null,
     sizeKb: Math.round(d.size / 1024), addedAt: d.created_at.slice(0, 10), pages: [], error: d.error, pageCount: d.pages, source: s, ocr: d.ocr ?? null, ocrByPage: {},
   };
 };
@@ -139,6 +140,8 @@ export interface Contradiction { topic: string; sides: { citation: number; posit
 export type FactVerdict = "supported" | "contradicted" | "mixed" | "insufficient";
 export interface FactEvidence { citation: number; relation: "supports" | "contradicts" | "neutral"; rationale: string }
 export interface ChatResult {
+  /** Saved assistant message (quick/document chat), for feedback. */
+  message_id?: string;
   answer: string; citations: Citation[]; model: string; provider: "cloud" | "local" | ""; fallback: boolean; fallback_reason: string;
   /** answered | uncited (no valid citation, so not grounded) | insufficient_evidence | general | completed | partial */
   status: string; claims: Claim[]; limitations: string[];
@@ -379,3 +382,23 @@ export interface MemoryTurn { id: string; role: "user" | "assistant"; content: s
 export const getMemory = (projectId: string) => req<{ items: MemoryTurn[]; limit: number }>(`/projects/${projectId}/memory`);
 export const forgetTurn = (projectId: string, messageId: string) => req<void>(`/projects/${projectId}/memory/${messageId}`, { method: "DELETE" });
 export const clearMemory = (projectId: string) => req<void>(`/projects/${projectId}/memory`, { method: "DELETE" });
+
+// ---------- notes, bookmarks, feedback, remembered facts ----------
+export type NoteTarget =
+  | { type: "passage"; document_id: string; page: number; char_start?: number | null; char_end?: number | null; text?: string; filename?: string }
+  | { type: "document"; document_id: string; filename?: string }
+  | { type: "run"; run_id: string; question?: string };
+export interface Note { id: string; project_id: string; kind: "note" | "bookmark"; text: string; target: NoteTarget | null; created_at: string; updated_at: string }
+export const getNotes = async (projectId: string) => (await req<{ items: Note[] }>(`/projects/${projectId}/notes`)).items;
+export const addNote = (projectId: string, n: { kind?: "note" | "bookmark"; text?: string; target?: NoteTarget }) =>
+  req<Note>(`/projects/${projectId}/notes`, { method: "POST", body: JSON.stringify(n) });
+export const editNote = (id: string, text: string) => req<Note>(`/notes/${id}`, { method: "PATCH", body: JSON.stringify({ text }) });
+export const deleteNote = (id: string) => req<void>(`/notes/${id}`, { method: "DELETE" });
+export type FeedbackReason = "wrong citation" | "missing source" | "not relevant" | "incorrect" | "too long" | "other";
+export const sendFeedback = (f: { target_type: "message" | "run"; target_id: string; rating: 1 | -1; reasons?: FeedbackReason[]; comment?: string }) =>
+  req<{ saved: boolean }>("/feedback", { method: "POST", body: JSON.stringify(f) });
+export interface Fact { id: string; text: string; created_at: string }
+export const getFacts = (projectId: string) => req<{ items: Fact[]; limit: number }>(`/projects/${projectId}/facts`);
+export const addFact = (projectId: string, text: string) => req<Fact>(`/projects/${projectId}/facts`, { method: "POST", body: JSON.stringify({ text }) });
+export const editFact = (id: string, text: string) => req<Fact>(`/facts/${id}`, { method: "PATCH", body: JSON.stringify({ text }) });
+export const deleteFact = (id: string) => req<void>(`/facts/${id}`, { method: "DELETE" });

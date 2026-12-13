@@ -119,7 +119,8 @@ export function ResearchRunView({ runId }: { runId: string }) {
           {run.result.budget_exhausted && <span className="text-warn"> Stopped early: {run.result.budget_exhausted}.</span>}</p>
       )}
 
-      {run.result && <ResultView r={run.result} body={run.result.answer} meta={run.result} question={run.question} projectId={run.project_id} />}
+      {run.result && <ResultView r={run.result} body={run.result.answer} meta={run.result} question={run.question} projectId={run.project_id}
+        feedback={{ target_type: "run", target_id: run.id }} />}
       {RUN_FINISHED.includes(run.status) && (
         <div className="flex justify-end">
           <ButtonLink href={`/app/projects/${run.project_id}/reports/${run.id}`}><FileText className="size-4" /> Report and export</ButtonLink>

@@ -27,8 +27,8 @@ import llm_gateway.config as gw
 from . import account, analysis, db as dbm, discover, export, ingest, llm, rag
 from .account import audit, check_quota
 from .auth import COOKIE as auth_cookie, _h as auth_hash, check_password, current_user, end_session, hash_password, start_session
-from .db import (Chunk, Dataset, Document, GraphEntity, GraphRelation, Message, Project, ResearchRun, Usage, User,
-                 get_db)
+from .db import (Chunk, Dataset, Document, Feedback, GraphEntity, GraphRelation, MemoryFact, Message, Note, Project,
+                 ResearchRun, Usage, User, get_db)
 
 TERMINAL = {"ready", "failed"}
 
@@ -115,7 +115,7 @@ def project_out(p: Project, db: DB):
 
 def doc_out(d: Document):
     return {k: getattr(d, k) for k in ("id", "project_id", "filename", "kind", "size", "status", "error", "pages",
-                                       "chunks", "source", "ocr", "created_at")}
+                                       "chunks", "source", "ocr", "replaces", "created_at")} | {"version": d.version or 1}
 
 
 def own_project(db: DB, user: User, pid: str) -> Project:
@@ -301,8 +301,12 @@ async def upload(pid: str, file: UploadFile, tasks: BackgroundTasks, user: User 
     sha = hashlib.sha256(data).hexdigest()
     if dup := db.query(Document).filter_by(project_id=p.id, sha256=sha).filter(Document.status != "failed").first():
         return {**doc_out(dup), "duplicate": True}
-    d = Document(project_id=p.id, user_id=user.id, filename=(file.filename or "upload")[:255], kind=kind,
-                 size=len(data), sha256=sha)
+    name = (file.filename or "upload")[:255]
+    # same name, new content: a new version, which takes over from the current one once it is processed
+    prev = db.query(Document).filter_by(project_id=p.id, filename=name, source=None).filter(
+        Document.status.notin_(("failed", "superseded"))).order_by(Document.created_at.desc()).first()
+    d = Document(project_id=p.id, user_id=user.id, filename=name, kind=kind, size=len(data), sha256=sha,
+                 replaces=prev and prev.id, version=prev and (prev.version or 1) + 1)
     db.add(d); db.commit()
     _upload_path(d).parent.mkdir(parents=True, exist_ok=True)
     _upload_path(d).write_bytes(data)
@@ -428,6 +432,7 @@ async def chat(body: ChatIn, user: User = Depends(current_user), db: DB = Depend
     if body.mode == "document" and not has_docs:
         raise HTTPException(409, "This project has no processed documents yet. Upload a file first.")
     history = [{"role": m.role, "content": m.content, "cited": bool(m.citations)} for m in _memory(db, p.id)]
+    facts = _facts(db, p.id)
     db.add(Message(project_id=p.id, role="user", mode=body.mode, content=body.message)); db.commit()
     allow_cloud = p.allow_cloud_for_documents
 
@@ -441,7 +446,7 @@ async def chat(body: ChatIn, user: User = Depends(current_user), db: DB = Depend
 
         try:
             if has_docs:
-                async for chunk in _grounded(p.id, body, allow_cloud, ev, history):
+                async for chunk in _grounded(p.id, body, allow_cloud, ev, history, facts):
                     yield chunk
             else:
                 async for chunk in _general(user.id, p.id, body, ev, history):
@@ -454,12 +459,12 @@ async def chat(body: ChatIn, user: User = Depends(current_user), db: DB = Depend
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache, no-transform"})
 
 
-async def _grounded(pid, body, allow_cloud, ev, history):
+async def _grounded(pid, body, allow_cloud, ev, history, facts=None):
     """Quick/document mode over the project's documents: ai_engine retrieves, answers and checks citations.
     A follow-up is first turned into a standalone question from the project's recent turns."""
     stream = ai_engine.answer_stream(pid, body.message, allow_cloud=allow_cloud, doc_ids=body.document_ids,
                                      history=[{"role": h["role"], "content": h["content"]} for h in history],
-                                     graph=_graph_lookup(pid))
+                                     graph=_graph_lookup(pid), facts=facts)
     async for e in iterate_in_threadpool(stream):
         if e["type"] == "standalone":
             yield ev("query.rewritten", {"question": e["question"]})
@@ -504,6 +509,162 @@ def _save(pid, mode, answer, cites, meta, status, claims=None, limitations=None,
         return {"message_id": m.id, "answer": answer, "citations": cites, "model": m.model, "provider": m.provider,
                 "fallback": m.fallback, "fallback_reason": meta.get("fallback_reason") or "", "status": status,
                 "claims": claims or [], "limitations": limitations or [], **extra}
+
+
+# ---------- notes and bookmarks (Phase 2) ----------
+class NoteIn(BaseModel):
+    kind: Literal["note", "bookmark"] = "note"
+    text: str = Field(default="", max_length=20000)
+    target: dict | None = None  # {type: passage|run|document, ...ids}; checked against the user's own data
+
+
+class NotePatch(BaseModel):
+    text: str = Field(max_length=20000)
+
+
+def _check_target(db: DB, user: User, pid: str, t: dict | None) -> dict | None:
+    if not t:
+        return None
+    kind = t.get("type")
+    if kind in ("passage", "document"):
+        d = own_doc(db, user, str(t.get("document_id")))
+        if d.project_id != pid:
+            raise HTTPException(422, "That source is in another project")
+        keep = ("type", "document_id", "page", "char_start", "char_end", "text") if kind == "passage" else ("type", "document_id")
+        return {k: t[k] for k in keep if k in t} | {"filename": d.filename}
+    if kind == "run":
+        r = own_run(db, user, str(t.get("run_id")))
+        if r.project_id != pid:
+            raise HTTPException(422, "That run is in another project")
+        return {"type": "run", "run_id": r.id, "question": r.question}
+    raise HTTPException(422, "target.type must be passage, document or run")
+
+
+def note_out(n: Note) -> dict:
+    return {k: getattr(n, k) for k in ("id", "project_id", "kind", "text", "target", "created_at", "updated_at")}
+
+
+@api.get("/projects/{pid}/notes")
+def list_notes(pid: str, kind: Literal["note", "bookmark"] | None = None, user: User = Depends(current_user),
+               db: DB = Depends(get_db)):
+    own_project(db, user, pid)
+    q = db.query(Note).filter_by(project_id=pid)
+    return {"items": [note_out(n) for n in (q.filter_by(kind=kind) if kind else q).order_by(Note.created_at.desc())]}
+
+
+@api.post("/projects/{pid}/notes", status_code=201)
+def add_note(pid: str, body: NoteIn, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    own_project(db, user, pid)
+    if body.kind == "note" and not body.text.strip():
+        raise HTTPException(422, "A note needs some text")
+    if body.kind == "bookmark" and not body.target:
+        raise HTTPException(422, "A bookmark needs a target")
+    n = Note(project_id=pid, kind=body.kind, text=body.text, target=_check_target(db, user, pid, body.target))
+    db.add(n); db.commit()
+    return note_out(n)
+
+
+def _own_note(db: DB, user: User, nid: str) -> Note:
+    n = db.get(Note, nid)
+    if not n:
+        raise HTTPException(404, "Note not found")
+    own_project(db, user, n.project_id)
+    return n
+
+
+@api.patch("/notes/{nid}")
+def edit_note(nid: str, body: NotePatch, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    n = _own_note(db, user, nid)
+    n.text = body.text
+    db.commit()
+    return note_out(n)
+
+
+@api.delete("/notes/{nid}", status_code=204)
+def delete_note(nid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    db.delete(_own_note(db, user, nid)); db.commit()
+
+
+# ---------- feedback on answers and reports (workflow §16) ----------
+class FeedbackIn(BaseModel):
+    target_type: Literal["message", "run"]
+    target_id: str
+    rating: Literal[1, -1]
+    reasons: list[Literal["wrong citation", "missing source", "not relevant", "incorrect", "too long", "other"]] = []
+    comment: str = Field(default="", max_length=2000)
+
+
+@api.post("/feedback", status_code=201)
+def give_feedback(body: FeedbackIn, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    """One rating per answer or report: a second one replaces the first."""
+    if body.target_type == "run":
+        pid = own_run(db, user, body.target_id).project_id
+    else:
+        m = db.get(Message, body.target_id)
+        if not m or m.role != "assistant":
+            raise HTTPException(404, "Answer not found")
+        pid = own_project(db, user, m.project_id).id
+    db.query(Feedback).filter_by(target_type=body.target_type, target_id=body.target_id).delete()
+    db.add(Feedback(project_id=pid, **body.model_dump())); db.commit()
+    return {"saved": True}
+
+
+@api.get("/projects/{pid}/feedback")
+def list_feedback(pid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    own_project(db, user, pid)
+    fs = db.query(Feedback).filter_by(project_id=pid).order_by(Feedback.created_at.desc()).all()
+    return {"items": [{k: getattr(f, k) for k in ("target_type", "target_id", "rating", "reasons", "comment", "created_at")} for f in fs],
+            "helpful": sum(f.rating > 0 for f in fs), "not_helpful": sum(f.rating < 0 for f in fs)}
+
+
+# ---------- long-term memory: facts the user asked to remember (Phase 3B) ----------
+class FactIn(BaseModel):
+    text: str = Field(min_length=2, max_length=500)
+
+
+MAX_FACTS = 30
+
+
+def _facts(db: DB, pid: str) -> list[str]:
+    return [f.text for f in db.query(MemoryFact).filter_by(project_id=pid).order_by(MemoryFact.created_at)]
+
+
+@api.get("/projects/{pid}/facts")
+def list_facts(pid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    own_project(db, user, pid)
+    fs = db.query(MemoryFact).filter_by(project_id=pid).order_by(MemoryFact.created_at).all()
+    return {"items": [{"id": f.id, "text": f.text, "created_at": f.created_at} for f in fs], "limit": MAX_FACTS}
+
+
+@api.post("/projects/{pid}/facts", status_code=201)
+def add_fact(pid: str, body: FactIn, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    own_project(db, user, pid)
+    if db.query(MemoryFact).filter_by(project_id=pid).count() >= MAX_FACTS:
+        raise HTTPException(409, f"A project remembers at most {MAX_FACTS} facts. Delete one first.")
+    f = MemoryFact(project_id=pid, text=body.text.strip())
+    db.add(f); db.commit()
+    return {"id": f.id, "text": f.text, "created_at": f.created_at}
+
+
+def _own_fact(db: DB, user: User, fid: str) -> MemoryFact:
+    f = db.get(MemoryFact, fid)
+    if not f:
+        raise HTTPException(404, "Fact not found")
+    own_project(db, user, f.project_id)
+    return f
+
+
+@api.patch("/facts/{fid}")
+def edit_fact(fid: str, body: FactIn, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    f = _own_fact(db, user, fid)
+    f.text = body.text.strip()
+    db.commit()
+    return {"id": f.id, "text": f.text, "created_at": f.created_at}
+
+
+@api.delete("/facts/{fid}", status_code=204)
+def delete_fact(fid: str, user: User = Depends(current_user), db: DB = Depends(get_db)):
+    db.delete(_own_fact(db, user, fid)); db.commit()
 
 
 # ---------- conversation memory (workflow §4, §11 Memory) ----------

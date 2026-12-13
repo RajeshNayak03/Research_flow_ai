@@ -167,12 +167,19 @@ def blocks(run, docs: dict, style: str) -> list[tuple[str, str]]:
         b += [("p", para) for para in (res.get("answer") or "").split("\n") if para.strip()]
         if res.get("claims"):
             b.append(("h2", "Claim checks"))
-            b += [("li", f"{c['text']} ({c['verdict']}{': ' + c['reason'] if c.get('reason') else ''})") for c in res["claims"]]
+            b += [("li", f"{c['text']} ({c['verdict']}{': ' + c['reason'] if c.get('reason') else ''})"
+                   + (" Sources: " + ", ".join(f"[{s['citation']}] {s['stance']}" for s in c["stances"]) + "." if c.get("stances") else ""))
+                  for c in res["claims"]]
         if res.get("contradictions"):
             b.append(("h2", "Where sources disagree"))
             for c in res["contradictions"]:
                 b.append(("p", c["topic"]))
                 b += [("li", f"[{s['citation']}] {s['position']}") for s in c["sides"]]
+        if res.get("comparison"):
+            t = res["comparison"]
+            b += [("h2", "Comparison"), ("p", f"{', '.join(t['items'])} compared on {', '.join(t['dimensions'])}. "
+                                              "Each cell was checked against the passage it cites.")]
+            b += [("li", f"{c['item']}, {c['dimension']}: {c['text']}") for c in t["cells"]]
 
     if res.get("limitations"):
         b.append(("h2", "Limitations"))

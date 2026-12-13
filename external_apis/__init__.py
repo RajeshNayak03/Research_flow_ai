@@ -1,4 +1,4 @@
 """Free academic and web search clients, normalized to one record shape. See docs/LLM_GATEWAY.md."""
-from .academic import PROVIDERS, arxiv, crossref, openalex, search, semantic_scholar, web
+from .academic import PROVIDERS, arxiv, crossref, openalex, search, semantic_scholar, updates, web
 
-__all__ = ["search", "openalex", "crossref", "arxiv", "semantic_scholar", "web", "PROVIDERS"]
+__all__ = ["search", "updates", "openalex", "crossref", "arxiv", "semantic_scholar", "web", "PROVIDERS"]

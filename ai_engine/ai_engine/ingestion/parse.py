@@ -108,7 +108,7 @@ def _lines(page) -> list[dict]:
     and table rows."""
     lines: dict[tuple, dict] = {}
     for x0, y0, x1, y1, w, b, ln, _ in page.get_text("words"):
-        d = lines.setdefault((b, ln), {"words": [], "block": b})
+        d = lines.setdefault((b, ln), {"words": [], "block": b, "first": ln == 0})
         d["words"].append((x0, y0, x1, y1, w))
     out = []
     for d in lines.values():
@@ -116,7 +116,7 @@ def _lines(page) -> list[dict]:
         h = max(w[3] - w[1] for w in ws)
         gap = max((b[0] - a[2] for a, b in zip(ws, ws[1:])), default=0)
         out.append({"bbox": (min(w[0] for w in ws), min(w[1] for w in ws), max(w[2] for w in ws), max(w[3] for w in ws)),
-                    "text": " ".join(w[4] for w in ws), "block": d["block"], "dense": len(ws) >= 5 and gap < 1.5 * h})
+                    "text": " ".join(w[4] for w in ws), "block": d["block"], "first": d["first"], "dense": len(ws) >= 5 and gap < 1.5 * h})
     return sorted(out, key=lambda d: (d["bbox"][1], d["bbox"][0]))
 
 
@@ -151,7 +151,8 @@ def _regions(page) -> list[dict]:
     graphics += [fitz.Rect(d["rect"]) for d in page.get_drawings() if d["rect"].width < W * 0.98]
     caps, seen = [], set()
     for ln in lines:
-        if (m := _CAPTION.match(ln["text"])) and ln["block"] not in seen:
+        # a caption opens its own block; "Table 6. We ..." wrapped inside a paragraph is a mention, not a caption
+        if ln["first"] and (m := _CAPTION.match(ln["text"])) and ln["block"] not in seen:
             seen.add(ln["block"])
             cap = [c for c in lines if c["block"] == ln["block"]]
             box = fitz.Rect(*cap[0]["bbox"])
@@ -184,6 +185,12 @@ def _regions(page) -> list[dict]:
     for m, box, text in caps:
         is_fig = m.group(1).lower().startswith("fig")
         col = column(box.x0, box.x1)
+        for _, nb, _ in caps:  # side-by-side tables or figures: each gets the part of the column on its side
+            if nb is not box and abs(nb.y0 - box.y0) < 15:
+                if nb.x1 <= box.x0:
+                    col = (max(col[0], (nb.x1 + box.x0) / 2), col[1])
+                elif nb.x0 >= box.x1:
+                    col = (col[0], min(col[1], (box.x1 + nb.x0) / 2))
         found = None
         for up in ((True, False) if is_fig else (False, True)):
             texts, art = grow(box, col, up)

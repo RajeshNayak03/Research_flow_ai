@@ -216,3 +216,23 @@ def test_two_column_paper_regions_start_from_captions(tmp_path):
     assert fig[0] <= 90 and fig[2] >= 280 and fig[1] <= 200 and fig[3] <= 262  # both boxes, not the caption
     assert tab[0] <= 360 and tab[1] > 215 and tab[3] < 270 and by["Table 1"]["kind"] == "table"
     assert "tanh" in by["Equation (4)"]["caption"] and eq[0] <= 140
+
+
+def test_side_by_side_tables_get_one_box_each_and_mentions_are_not_captions(tmp_path):
+    import pymupdf as fitz
+
+    doc = fitz.open()
+    page = doc.new_page()
+    prose = "Retrieval systems rank passages and then write grounded answers with citations for each"
+    page.insert_text((72, 90), "\n".join([prose] * 3 + ["Table 3. We find that larger models help with every dataset here", prose]),
+                     fontsize=9)
+    for x, label in ((100, "Table 1: Open-domain QA."), (340, "Table 2: Generation.")):
+        page.insert_text((x, 200), label, fontsize=9)
+        for r, row in enumerate([["Model", "Score"], ["RAG", "44.5"]]):
+            for c, cell in enumerate(row):
+                page.insert_text((x + c * 60, 220 + r * 13), cell, fontsize=9)
+    page.insert_text((72, 300), "\n".join([prose] * 3), fontsize=9)
+    doc.save(tmp_path / "side.pdf")
+    by = {r["label"]: r["bbox"] for r in parse(tmp_path / "side.pdf")[0].regions}
+    assert set(by) == {"Table 1", "Table 2"}
+    assert by["Table 1"][2] < 300 and by["Table 2"][0] >= 340

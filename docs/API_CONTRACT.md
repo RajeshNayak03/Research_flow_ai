@@ -16,20 +16,15 @@ OpenAPI: `GET /openapi.json`, interactive docs at `/docs`.
 | POST | /auth/register | `{email, password (10–128), name?}` | 201 user, sets cookie; 409 if email exists |
 | POST | /auth/login | `{email, password, code?}` | 200 user, sets cookie; 401 wrong email/password or code; 428 password right but two-factor sign-in is on and `code` is missing; 429 after 5 wrong passwords for that email from one address within 15 minutes |
 | POST | /auth/logout | — | 204 |
-| GET | /me | — | user `{id, email, name, created_at, email_verified, mfa_enabled}` |
-| POST | /auth/verify | `{token}` | confirms the email from the link sent at sign-up (48 h, one use); 400 bad or used link |
-| POST | /me/verify-email | — | 202 `{sent}`: a new confirmation link (`false` if already confirmed) |
-| POST | /auth/forgot | `{email}` | always 202 (doesn't reveal accounts); emails a reset link (1 h, one use, at most 3 an hour) |
-| POST | /auth/reset | `{token, password}` | new password, email marked confirmed, every session signed out; 400 bad or used link |
+| GET | /me | — | user `{id, email, name, created_at, mfa_enabled}` |
 | POST | /me/mfa/setup | — | `{secret, otpauth_uri}` for an authenticator app (TOTP, 30 s, 6 digits); 409 if already on |
 | POST | /me/mfa/enable | `{code}` | turns two-factor sign-in on; 400 wrong code |
 | POST | /me/mfa/disable | `{password, code}` | turns it off; 403 wrong password or code |
-| GET | /me/audit | `?limit=50` | `{items: [{action, detail, ip, at}]}` newest first: sign-ins (and failures), sign-out, email and password changes, MFA, deletions, exports, cloud-AI changes |
+| GET | /me/audit | `?limit=50` | `{items: [{action, detail, ip, at}]}` newest first: sign-ins (and failures), sign-out, MFA, deletions, exports, cloud-AI changes |
 | GET | /me/export | — | JSON download: `{user, exported_at, projects: [project + {review, criteria, documents, messages, research_runs, datasets}]}` (no file contents) |
 | POST | /me/delete | `{password}` | 204: deletes the account, its projects, files, vectors, runs, datasets and usage, and signs out; 403 wrong password |
 
-Mail goes through `SMTP_HOST`/`SMTP_PORT` (Mailpit locally, D-22); without `SMTP_HOST` it is appended to
-`DATA_DIR/outbox.log`. Daily per-user quotas (429 with a plain message): `QUOTA_RUNS_PER_DAY` (40) research runs,
+No email is sent: email confirmation and password-reset links were removed from scope (D-36). Daily per-user quotas (429 with a plain message): `QUOTA_RUNS_PER_DAY` (40) research runs,
 `QUOTA_CHATS_PER_DAY` (300) questions, `QUOTA_UPLOAD_MB_PER_DAY` (500) MB of uploads, fetched URLs and datasets.
 
 ## Projects

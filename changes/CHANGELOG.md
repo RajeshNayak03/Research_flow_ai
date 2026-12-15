@@ -2,6 +2,17 @@
 
 Newest first. Every change to the project folder or repository is listed here.
 
+## 2026-12-15
+
+### CR-0020 — Email confirmation and password reset removed (D-51)
+
+The owner took email out of scope. Removed the confirm-email and reset-password endpoints, their pages and the "Forgot password?" link, the "not confirmed yet" line in Settings, the SMTP settings and their tests. MFA, audit log and quotas are unchanged.
+
+| Action | File |
+|---|---|
+| Removed | `frontend/src/app/{verify,recover,reset}/page.tsx` |
+| Updated | `backend/app/{account,main,config,db}.py`, `backend/.env.example`, `backend/tests/test_account.py`, `frontend/src/components/AuthForm.tsx`, `frontend/src/app/app/settings/page.tsx`, `frontend/src/lib/api.ts`, `docs/API_CONTRACT.md`, `changes/DECISIONS.md` |
+
 ## 2026-12-11
 
 ### CR-0019 — Real citation manager; laptop test of evidence and reports

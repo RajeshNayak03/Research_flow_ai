@@ -106,7 +106,7 @@ class ChatIn(BaseModel):
 
 def user_out(u: User):
     return {"id": u.id, "email": u.email, "name": u.name, "created_at": u.created_at,
-            "email_verified": bool(u.email_verified), "mfa_enabled": bool(u.totp_enabled)}
+            "mfa_enabled": bool(u.totp_enabled)}
 
 
 def project_out(p: Project, db: DB):
@@ -136,7 +136,7 @@ def own_doc(db: DB, user: User, did: str) -> Document:
 
 # ---------- auth ----------
 @api.post("/auth/register", status_code=201)
-def register(body: Register, req: Request, resp: Response, tasks: BackgroundTasks, db: DB = Depends(get_db)):
+def register(body: Register, req: Request, resp: Response, db: DB = Depends(get_db)):
     email = body.email.lower()
     if db.query(User).filter_by(email=email).first():
         raise HTTPException(409, "An account with this email already exists. Log in instead.")
@@ -144,7 +144,6 @@ def register(body: Register, req: Request, resp: Response, tasks: BackgroundTask
     db.add(u); db.commit()
     start_session(db, u, resp)
     audit(db, u.id, "account.created", req)
-    account.send_verification(db, u, tasks)
     return user_out(u)
 
 

@@ -137,6 +137,11 @@ def main():
     ap.add_argument("--llm", action="store_true", help="also answer with each method and score faithfulness")
     ap.add_argument("--out", type=Path, help="write the summary and every per-question row as JSON")
     args = ap.parse_args()
+    if args.llm:  # fact_check turns any model error into "verifier failed", so check the gateway imports first
+        try:
+            import llm_gateway  # noqa: F401
+        except ImportError as e:
+            raise SystemExit(f"--llm needs the llm_gateway package: add the repository root to PYTHONPATH ({e})")
 
     import torch
 

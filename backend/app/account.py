@@ -1,25 +1,23 @@
-"""Account security (Phase 2 and 3B): email verification and password reset links, TOTP two-factor sign-in,
+"""Account security (Phase 2 and 3B): TOTP two-factor sign-in,
 an audit log of security-relevant actions, and per-user daily quotas."""
 import base64
 import hashlib
 import hmac
 import logging
 import secrets
-import smtplib
 import struct
 import time
-from datetime import datetime, time as dtime, timedelta, timezone
-from email.message import EmailMessage
+from datetime import datetime, time as dtime, timezone
 from urllib.parse import quote
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
-from pydantic import BaseModel, EmailStr, Field
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session as DB
 
 from . import config
-from .auth import _h, check_password, current_user, hash_password
-from .db import AuditEvent, Dataset, Document, Message, Project, ResearchRun, Session, Token, User, get_db, now
+from .auth import check_password, current_user
+from .db import AuditEvent, Dataset, Document, Message, Project, ResearchRun, User, get_db
 
 log = logging.getLogger("researchflow.account")
 router = APIRouter(prefix="/api/v1")
@@ -59,101 +57,6 @@ def check_quota(db: DB, user: User, kind: str, add_bytes: int = 0) -> None:
         over, limit, what = (size + add_bytes) / 1e6 > config.QUOTA_UPLOAD_MB_PER_DAY, config.QUOTA_UPLOAD_MB_PER_DAY, "MB of uploads"
     if over:
         raise HTTPException(429, f"Daily limit of {limit} {what} reached. It resets at midnight UTC.")
-
-
-# ---------- email ----------
-def send_mail(to: str, subject: str, body: str) -> None:
-    msg = EmailMessage()
-    msg["From"], msg["To"], msg["Subject"] = config.MAIL_FROM, to, subject
-    msg.set_content(body)
-    if not config.SMTP_HOST:  # no mail server configured: keep the message where the owner can read it
-        with open(config.DATA_DIR / "outbox.log", "a", encoding="utf-8") as f:
-            f.write(f"--- {now().isoformat()} to {to}: {subject}\n{body}\n")
-        log.warning("SMTP_HOST is not set; mail to %s written to outbox.log", to)
-        return
-    with smtplib.SMTP(config.SMTP_HOST, config.SMTP_PORT, timeout=15) as s:
-        if config.SMTP_USER:
-            s.starttls()
-            s.login(config.SMTP_USER, config.SMTP_PASSWORD)
-        s.send_message(msg)
-
-
-def _new_token(db: DB, user: User, purpose: str, hours: int) -> str:
-    db.query(Token).filter_by(user_id=user.id, purpose=purpose).delete()  # only the newest link works
-    token = secrets.token_urlsafe(32)
-    db.add(Token(token_hash=_h(token), user_id=user.id, purpose=purpose, expires_at=now() + timedelta(hours=hours)))
-    db.commit()
-    return token
-
-
-def _use_token(db: DB, token: str, purpose: str) -> User:
-    t = db.get(Token, _h(token))
-    expires = t and (t.expires_at if t.expires_at.tzinfo else t.expires_at.replace(tzinfo=timezone.utc))
-    # the conditional delete is the claim: of two requests racing with one link, only one deletes a row
-    if not t or t.purpose != purpose or expires < now() or not db.query(Token).filter_by(token_hash=t.token_hash).delete():
-        raise HTTPException(400, "This link is invalid or has expired. Ask for a new one.")
-    return db.get(User, t.user_id)
-
-
-def send_verification(db: DB, user: User, tasks: BackgroundTasks) -> None:
-    link = f"{config.APP_URL}/verify?token={_new_token(db, user, 'verify', 48)}"
-    tasks.add_task(send_mail, user.email, "Confirm your ResearchFlow email",
-                   f"Open this link to confirm your email address:\n\n{link}\n\nIt works for 48 hours.")
-
-
-@router.post("/me/verify-email", status_code=202)
-def resend_verification(tasks: BackgroundTasks, user: User = Depends(current_user), db: DB = Depends(get_db)):
-    if user.email_verified:
-        return {"sent": False}
-    send_verification(db, user, tasks)
-    return {"sent": True}
-
-
-class TokenIn(BaseModel):
-    token: str = Field(min_length=10, max_length=200)
-
-
-@router.post("/auth/verify")
-def verify_email(body: TokenIn, req: Request, db: DB = Depends(get_db)):
-    u = _use_token(db, body.token, "verify")
-    u.email_verified = True
-    audit(db, u.id, "email.verified", req)
-    return {"email_verified": True}
-
-
-class Forgot(BaseModel):
-    email: EmailStr
-
-
-@router.post("/auth/forgot", status_code=202)
-def forgot(body: Forgot, req: Request, tasks: BackgroundTasks, db: DB = Depends(get_db)):
-    """Always 202, so the answer doesn't reveal which emails have accounts. At most 3 links per hour per account."""
-    u = db.query(User).filter_by(email=body.email.lower()).first()
-    if u:
-        recent = db.query(func.count(AuditEvent.id)).filter(AuditEvent.user_id == u.id, AuditEvent.action == "password.reset_requested",
-                                                            AuditEvent.created_at >= now() - timedelta(hours=1)).scalar()
-        if recent < 3:
-            link = f"{config.APP_URL}/reset?token={_new_token(db, u, 'reset', 1)}"
-            tasks.add_task(send_mail, u.email, "Reset your ResearchFlow password",
-                           f"Open this link to choose a new password:\n\n{link}\n\nIt works for one hour. "
-                           "If you didn't ask for this, ignore this email.")
-            audit(db, u.id, "password.reset_requested", req)
-    return {"sent": True}
-
-
-class Reset(BaseModel):
-    token: str = Field(min_length=10, max_length=200)
-    password: str = Field(min_length=10, max_length=128)
-
-
-@router.post("/auth/reset")
-def reset_password(body: Reset, req: Request, db: DB = Depends(get_db)):
-    u = _use_token(db, body.token, "reset")
-    u.password_hash = hash_password(body.password)
-    u.email_verified = True  # the link proves the address
-    db.query(Session).filter_by(user_id=u.id).delete()  # sign out everywhere
-    audit(db, u.id, "password.reset", req)
-    return {"reset": True}
 
 
 # ---------- TOTP two-factor sign-in (RFC 6238: SHA-1, 6 digits, 30 s) ----------

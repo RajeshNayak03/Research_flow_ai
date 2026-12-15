@@ -1,41 +1,10 @@
-"""Account security: email links, two-factor sign-in, audit log, quotas."""
-import re
-
+"""Account security: two-factor sign-in, audit log, quotas."""
 from app import account, config, main
 from conftest import signup
 
 
-def _link(kind: str) -> str:
-    return re.findall(rf"/{kind}\?token=(\S+)", (config.DATA_DIR / "outbox.log").read_text())[-1]
-
-
 def _audit(client) -> list[str]:
     return [e["action"] for e in client.get("/api/v1/me/audit").json()["items"]]
-
-
-def test_signup_sends_a_verification_link_that_confirms_the_email(client):
-    assert signup(client).json()["email_verified"] is False
-    token = _link("verify")
-    assert client.post("/api/v1/auth/verify", json={"token": token}).json() == {"email_verified": True}
-    assert client.get("/api/v1/me").json()["email_verified"] is True
-    assert client.post("/api/v1/auth/verify", json={"token": token}).status_code == 400  # one use only
-    assert client.post("/api/v1/me/verify-email").json() == {"sent": False}
-    assert _audit(client)[:2] == ["email.verified", "account.created"]
-
-
-def test_password_reset_link_changes_password_and_signs_out_everywhere(client):
-    main._failed_logins.clear()
-    signup(client)
-    assert client.post("/api/v1/auth/forgot", json={"email": "nobody@x.com"}).status_code == 202  # no account: same answer
-    assert client.post("/api/v1/auth/forgot", json={"email": "A@x.com"}).status_code == 202
-    token = _link("reset")
-    assert client.post("/api/v1/auth/reset", json={"token": "x" * 20, "password": "new-password-1"}).status_code == 400
-    assert client.post("/api/v1/auth/reset", json={"token": token, "password": "new-password-1"}).status_code == 200
-    assert client.get("/api/v1/me").status_code == 401  # old session ended
-    assert client.post("/api/v1/auth/login", json={"email": "a@x.com", "password": "password123"}).status_code == 401
-    assert client.post("/api/v1/auth/login", json={"email": "a@x.com", "password": "new-password-1"}).status_code == 200
-    assert client.post("/api/v1/auth/reset", json={"token": token, "password": "another-pass-2"}).status_code == 400
-    assert {"password.reset", "password.reset_requested", "login.failed", "login"} <= set(_audit(client))
 
 
 def test_totp_matches_rfc_6238_test_vector():

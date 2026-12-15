@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Download, Trash2 } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Card, Field, Modal, PageHeader, cx, inputCls } from "@/components/ui";
-import { deleteAccount, getAudit, getMe, getUsage, mfaDisable, mfaEnable, mfaSetup, resendVerification } from "@/lib/api";
+import { deleteAccount, getAudit, getMe, getUsage, mfaDisable, mfaEnable, mfaSetup } from "@/lib/api";
 import { useApp, type TextSize, type Theme } from "@/lib/store";
 import { useHydrated } from "@/lib/use-hydrated";
 
@@ -48,8 +48,6 @@ function Security() {
   return (
     <Card className="grid gap-4">
       <h2 className="font-semibold">Security</h2>
-      <p className="text-sm">Email: {me.data.email_verified ? "confirmed" : <>not confirmed yet. <button type="button" className="text-primary underline"
-        onClick={() => run(resendVerification, "A new confirmation link was sent.")}>Send the link again</button></>}</p>
       <div className="grid gap-2">
         <p className="text-sm font-medium">Two-factor sign-in: {on ? "on" : "off"}</p>
         {!on && !setup && <div><Button variant="secondary" onClick={() => run(async () => setSetup(await mfaSetup()), "")}>Set up an authenticator app</Button></div>}

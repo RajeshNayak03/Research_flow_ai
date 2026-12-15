@@ -26,7 +26,7 @@ class User(Base):
     name: Mapped[str] = mapped_column(String, default="")
     password_hash: Mapped[str] = mapped_column(String)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
-    email_verified: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+    email_verified: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)  # unused since D-36
     # TOTP (RFC 6238) second factor: the base32 secret is set at setup, used only once enabled.
     totp_secret: Mapped[str | None] = mapped_column(String, nullable=True)
     totp_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
@@ -40,7 +40,7 @@ class Session(Base):
 
 
 class Token(Base):
-    """One-time email link: purpose verify (48 h) or reset (1 h). Only the hash is stored."""
+    """Unused since email links left scope (D-36); kept so existing databases need no migration."""
     __tablename__ = "tokens"
     token_hash: Mapped[str] = mapped_column(String, primary_key=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)

@@ -25,3 +25,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 data/
+
+# Backups contain user data
+*.tar.gz
+*.dump

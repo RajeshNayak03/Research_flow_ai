@@ -1,0 +1,78 @@
+# Production switches on (workflow §13-§15): PostgreSQL, Celery worker + Redis, Qdrant server, Neo4j, ClamAV.
+#   docker compose -f docker-compose.yml -f docker-compose.full.yml up --build
+# Set POSTGRES_PASSWORD and NEO4J_PASSWORD in a root .env file (or the shell); the defaults are for a local demo only.
+x-switches: &switches
+  DATABASE_URL: postgresql+psycopg://researchflow:${POSTGRES_PASSWORD:-researchflow}@postgres:5432/researchflow
+  RF_QUEUE: celery
+  REDIS_URL: redis://redis:6379/0
+  RF_QDRANT_URL: http://qdrant:6333
+  NEO4J_URL: bolt://neo4j:7687
+  NEO4J_USER: neo4j
+  NEO4J_PASSWORD: ${NEO4J_PASSWORD:-researchflow}
+  CLAMAV_HOST: clamav:3310
+  OLLAMA_BASE: ${OLLAMA_BASE:-http://host.docker.internal:11434}
+  DATA_DIR: /data
+  TESSERACT_CMD: tesseract
+  RF_DEVICE: cpu
+
+services:
+  backend:
+    environment: *switches
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_started }
+      qdrant: { condition: service_started }
+      neo4j: { condition: service_started }
+      clamav: { condition: service_healthy }
+
+  # Runs research and ingestion jobs; shares the data and model volumes with the API.
+  worker:
+    image: research_flow_ai-backend
+    command: ["celery", "-A", "app.worker", "worker", "--concurrency", "2", "--loglevel", "info"]
+    env_file: [{ path: backend/.env, required: false }]
+    environment: *switches
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: [data:/data, models:/models]
+    healthcheck: { disable: true }
+    depends_on: { backend: { condition: service_healthy } }
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: researchflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-researchflow}
+      POSTGRES_DB: researchflow
+    volumes: [postgres:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "researchflow"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    volumes: [qdrant:/qdrant/storage]
+    restart: unless-stopped
+
+  neo4j:
+    image: neo4j:5-community
+    environment: { NEO4J_AUTH: "neo4j/${NEO4J_PASSWORD:-researchflow}" }
+    volumes: [neo4j:/data]
+    restart: unless-stopped
+
+  # Virus scan for uploads. Downloads its signatures on first start (a few minutes).
+  clamav:
+    image: clamav/clamav:stable
+    volumes: [clamav:/var/lib/clamav]
+    restart: unless-stopped
+
+volumes:
+  postgres:
+  qdrant:
+  neo4j:
+  clamav:

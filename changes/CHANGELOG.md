@@ -2,6 +2,42 @@
 
 Newest first. Every change to the project folder or repository is listed here.
 
+## 2026-12-17
+
+### CR-0025 — Load test, test report, user manual
+
+`backend/loadtest.py`; `docs/TEST_REPORT.md` (all suites, benchmarks, load test: 50 concurrent users, 0 errors); `docs/USER_MANUAL.md`. Record: `2026-12-17_25_phase4-reports.md`.
+
+### CR-0024 — Public demo link through a Cloudflare quick tunnel (D-15)
+
+Owner chose the Cloudflare tunnel from the laptop for the public demo. `docker compose --profile tunnel up` adds a `cloudflared` container that prints a free `https://….trycloudflare.com` link to the frontend. README "Public demo link" covers `COOKIE_SECURE=true` and the quotas. Not tested from the cloud sandbox (Cloudflare is blocked there).
+
+| Action | File |
+|---|---|
+| Updated | `docker-compose.yml` (`tunnel` profile), `README.md`, `changes/DECISIONS.md` (D-15 approved) |
+
+### CR-0023 — Security tests and report
+
+Route-table sweeps prove every API route needs a login and refuses another user's ids; tests for prompt injection, cookie flags and SSRF (metadata address, IPv6, numeric hosts, redirects). `docs/SECURITY_REPORT.md` lists controls, evidence and known gaps. Record: `2026-12-17_23_security-tests.md`.
+
+### CR-0022 — Backups with a tested restore
+
+`backend/backup.py` backs up and restores the data folder (safe while the app runs); a test restores into a fresh folder and checks the account, project and document come back; a restore drill passed on the Docker stack. Record: `2026-12-17_22_backups.md`.
+
+| Action | From | To |
+|---|---|---|
+| Added | — | `backend/backup.py`, `backend/tests/test_backup.py`, `changes/2026-12-17_22_backups.md` |
+| Updated | `README.md`, `.gitignore`, `.dockerignore` | "Backups" section; backups never committed |
+
+### CR-0021 — Phase 4: whole app in Docker Compose
+
+Dockerfiles for backend and frontend and a `docker-compose.yml` that starts the app with one command; data and models persist in volumes; Ollama stays on the host by default, or runs in a container with `--profile ollama`. `docker-compose.full.yml` turns on PostgreSQL, the Celery worker, Qdrant server, Neo4j and ClamAV. Record: `2026-12-17_21_docker-compose.md`. Decision D-52.
+
+| Action | From | To |
+|---|---|---|
+| Added | — | `backend/Dockerfile`, `frontend/Dockerfile`, `docker-compose.yml`, `docker-compose.full.yml`, `.dockerignore`, `changes/2026-12-17_21_docker-compose.md` |
+| Updated | `README.md` | "Run with Docker" section |
+
 ## 2026-12-15
 
 ### CR-0020 — Email confirmation and password reset removed (D-51)
@@ -14,6 +50,7 @@ The owner took email out of scope. Removed the confirm-email and reset-password 
 | Updated | `backend/app/{account,main,config,db}.py`, `backend/.env.example`, `backend/tests/test_account.py`, `frontend/src/components/AuthForm.tsx`, `frontend/src/app/app/settings/page.tsx`, `frontend/src/lib/api.ts`, `docs/API_CONTRACT.md`, `changes/DECISIONS.md` |
 
 ## 2026-12-11
+
 
 ### CR-0019 — Real citation manager; laptop test of evidence and reports
 

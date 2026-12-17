@@ -29,9 +29,29 @@ def test_clean_neutralises_instructions_in_fetched_text():
 
 def test_ssrf_guard_refuses_private_hosts():
     import pytest
-    for url in ("http://127.0.0.1/a.pdf", "http://localhost/a.pdf", "file:///etc/passwd", "http://10.0.0.5/x"):
+    for url in ("http://127.0.0.1/a.pdf", "http://localhost/a.pdf", "file:///etc/passwd", "http://10.0.0.5/x",
+                "http://169.254.169.254/latest/meta-data/", "http://[::1]/x", "http://2130706433/x", "http://0x7f.1/x"):
         with pytest.raises(ValueError):
             discovery.fetch_pdf(url)
+
+
+def test_ssrf_guard_checks_every_redirect(monkeypatch):
+    """A public page that redirects to the cloud metadata address is refused before the second request."""
+    import contextlib
+    import httpx
+    import pytest
+    asked = []
+
+    @contextlib.contextmanager
+    def stream(method, url, **kw):
+        asked.append(url)
+        yield httpx.Response(302, headers={"location": "http://169.254.169.254/latest/meta-data/"},
+                             request=httpx.Request(method, url))
+    monkeypatch.setattr(discovery.httpx, "stream", stream)
+    monkeypatch.setattr(discovery, "_public_host", lambda h: h == "example.org")
+    with pytest.raises(ValueError, match="refused"):
+        discovery.fetch("https://example.org/paper.pdf")
+    assert asked == ["https://example.org/paper.pdf"]
 
 
 def test_research_calls_discover_and_cites_fetched_source(eng, pdf):

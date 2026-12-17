@@ -1,0 +1,3 @@
+Rewrite the research question into up to {n} short search queries that would find
+relevant passages: synonyms, expanded acronyms, or the sub-parts of a multi-part question.
+Return JSON: {{"queries": ["..."]}}. Question: {q}

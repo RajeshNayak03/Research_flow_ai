@@ -117,3 +117,34 @@ def test_json_replies_are_length_capped():
     assert gateway._kwargs(local, True, None)["max_tokens"] == config.JSON_MAX_TOKENS
     assert gateway._kwargs(local, True, 300)["max_tokens"] == 300
     assert "max_tokens" not in gateway._kwargs(local, False, None)  # free-text answers keep their full length
+
+
+def test_redact_masks_personal_identifiers_but_not_research_numbers():
+    from llm_gateway.gateway import redact
+    assert redact("Contact jane.doe@uni.edu or +91 98765 43210.") == "Contact [EMAIL] or [PHONE]."
+    assert redact("Card 4111 1111 1111 1111 ok, call (555) 123-4567") == "Card [CARD] ok, call [PHONE]"
+    assert redact("SSN 123-45-6789, Aadhaar 1234 5678 9012, PAN ABCDE1234F") == "SSN [ID], Aadhaar [ID], PAN [ID]"
+    kept = ("In 2021, n=120 (p < 0.05), 91.5% accuracy, pages 12-15, 1,234,567 cases, 2019-2021, 2020-01-15, "
+            "DOI 10.1016/S0140-6736(97)11096-0, ISBN 978-3-16-148410-0")
+    assert redact(kept) == kept
+
+
+def test_private_prompts_are_redacted_only_on_the_way_to_the_cloud(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace as NS
+    from llm_gateway import config, gateway
+    sent = []
+
+    async def fake(model, messages, **kw):
+        sent.append((model, messages[0]["content"]))
+        if model == config.CLOUD_MODEL:
+            raise ConnectionError("down")
+        return NS(choices=[NS(message=NS(content="ok"))], usage=None)
+    monkeypatch.setattr(config, "GEMINI_API_KEY", "k")
+    monkeypatch.setattr(gateway.litellm, "acompletion", fake)
+    msg = [{"role": "user", "content": "Email jane@x.org"}]
+    asyncio.run(gateway.acomplete(msg, private=True, allow_cloud=True))
+    assert sent == [(config.CLOUD_MODEL, "Email [EMAIL]"), (config.LOCAL_MODEL, "Email jane@x.org")]
+    sent.clear()
+    asyncio.run(gateway.acomplete(msg, private=False))  # the question alone: not document text, sent as written
+    assert sent[0] == (config.CLOUD_MODEL, "Email jane@x.org")

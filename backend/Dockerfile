@@ -1,11 +1,14 @@
 # Backend API + RAG engine. Build from the repo root: docker build -f backend/Dockerfile .
 FROM python:3.12-slim
+# Tesseract reads scanned PDFs (OCR); the pytesseract package alone isn't enough.
+RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr && rm -rf /var/lib/apt/lists/*
 # CPU PyTorch by default (the CUDA wheels are ~2.5 GB more). See docker-compose.yml for the GPU note.
 ARG TORCH_INDEX=https://download.pytorch.org/whl/cpu
 RUN pip install --no-cache-dir torch --index-url ${TORCH_INDEX}
 WORKDIR /app
 COPY backend/requirements.txt backend/requirements.txt
-RUN pip install --no-cache-dir -r backend/requirements.txt
+# Plus the optional packages for the production switches, so docker-compose.full.yml works with the same image.
+RUN pip install --no-cache-dir -r backend/requirements.txt "psycopg[binary]>=3.2" "celery[redis]>=5.4" "neo4j>=5.20"
 COPY ai_engine ai_engine
 COPY llm_gateway llm_gateway
 COPY external_apis external_apis

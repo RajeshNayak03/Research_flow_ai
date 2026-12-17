@@ -2,16 +2,30 @@
 
 Newest first. Every change to the project folder or repository is listed here.
 
-## 2026-12-11
+## 2026-12-17
 
-### CR-0020 — Phase 4: whole app in Docker Compose
+### CR-0021 — Phase 4: whole app in Docker Compose
 
-Dockerfiles for backend and frontend and a `docker-compose.yml` that starts the app with one command; data and models persist in volumes; Ollama stays on the host by default, or runs in a container with `--profile ollama`. Record: `2026-12-11_20_docker-compose.md`. Decision D-51.
+Dockerfiles for backend and frontend and a `docker-compose.yml` that starts the app with one command; data and models persist in volumes; Ollama stays on the host by default, or runs in a container with `--profile ollama`. `docker-compose.full.yml` turns on PostgreSQL, the Celery worker, Qdrant server, Neo4j and ClamAV. Record: `2026-12-17_21_docker-compose.md`. Decision D-52.
 
 | Action | From | To |
 |---|---|---|
-| Added | — | `backend/Dockerfile`, `frontend/Dockerfile`, `docker-compose.yml`, `.dockerignore`, `changes/2026-12-11_20_docker-compose.md` |
+| Added | — | `backend/Dockerfile`, `frontend/Dockerfile`, `docker-compose.yml`, `docker-compose.full.yml`, `.dockerignore`, `changes/2026-12-17_21_docker-compose.md` |
 | Updated | `README.md` | "Run with Docker" section |
+
+## 2026-12-15
+
+### CR-0020 — Email confirmation and password reset removed (D-51)
+
+The owner took email out of scope. Removed the confirm-email and reset-password endpoints, their pages and the "Forgot password?" link, the "not confirmed yet" line in Settings, the SMTP settings and their tests. MFA, audit log and quotas are unchanged.
+
+| Action | File |
+|---|---|
+| Removed | `frontend/src/app/{verify,recover,reset}/page.tsx` |
+| Updated | `backend/app/{account,main,config,db}.py`, `backend/.env.example`, `backend/tests/test_account.py`, `frontend/src/components/AuthForm.tsx`, `frontend/src/app/app/settings/page.tsx`, `frontend/src/lib/api.ts`, `docs/API_CONTRACT.md`, `changes/DECISIONS.md` |
+
+## 2026-12-11
+
 
 ### CR-0019 — Real citation manager; laptop test of evidence and reports
 

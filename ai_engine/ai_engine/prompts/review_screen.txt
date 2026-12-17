@@ -1,0 +1,16 @@
+Screen this source for a literature review against the criteria. Decide "include" if it meets every
+inclusion criterion and no exclusion criterion, "exclude" if it clearly fails an inclusion criterion or clearly meets
+an exclusion criterion, and "unsure" if the passages don't say enough. For "exclude", copy the one criterion that
+decided it: the inclusion criterion it fails, or the exclusion criterion it meets. Never name a criterion the source
+has nothing to do with. Cite the passage your decision rests on. {note}
+Return JSON: {{"decision": "include|exclude|unsure", "criterion": "<the criterion that decided it, copied>",
+"reason": "<one short sentence>", "evidence_id": "E1"}}
+
+Inclusion criteria:
+{inc}
+Exclusion criteria:
+{exc}
+
+Source: {title}
+
+{items}

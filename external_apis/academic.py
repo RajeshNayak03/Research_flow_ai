@@ -1,4 +1,4 @@
-"""OpenAlex, Crossref, arXiv, Semantic Scholar and DuckDuckGo web search. All free, no key needed.
+"""OpenAlex, Crossref, arXiv, Semantic Scholar, PubMed and DuckDuckGo web search. All free, no key needed.
 
 Every function returns a list of records:
 {title, authors, year, doi, url, abstract, venue, source, is_preprint, citations, pdf_url, peer_reviewed, license}
@@ -22,7 +22,7 @@ TIMEOUT = 20
 
 
 # Minimum seconds between calls per host: arXiv asks for 3 s; the Semantic Scholar public pool is ~1 rps shared.
-_GAP = {"export.arxiv.org": 3.0, "api.semanticscholar.org": 1.1, "api.openalex.org": 0.15, "api.crossref.org": 0.1}
+_GAP = {"eutils.ncbi.nlm.nih.gov": 0.34, "export.arxiv.org": 3.0, "api.semanticscholar.org": 1.1, "api.openalex.org": 0.15, "api.crossref.org": 0.1}
 _last: dict[str, float] = {}
 _gap_lock = threading.Lock()
 
@@ -96,6 +96,38 @@ def crossref(query: str, limit: int = 10) -> list[dict]:
     return out
 
 
+_UPDATE_KIND = {"retraction": "retraction", "withdrawal": "retraction", "removal": "retraction",
+                "expression_of_concern": "concern", "expression-of-concern": "concern",
+                "correction": "correction", "erratum": "correction", "corrigendum": "correction", "addendum": "correction"}
+
+
+def _update(u: dict, notice: str | None = None) -> dict:
+    date = (u.get("updated") or {}).get("date-parts") or [[None]]
+    kind = str(u.get("type") or "").lower()
+    return {"kind": _UPDATE_KIND.get(kind, "other"), "type": kind, "label": u.get("label") or kind.replace("_", " ").title(),
+            "source": u.get("source") or "publisher", "notice_doi": (notice or u.get("DOI") or "").lower() or None,
+            "date": "-".join(f"{x:02d}" for x in date[0] if isinstance(x, int)) or None}
+
+
+def updates(doi: str) -> list[dict]:
+    """Retractions, corrections and expressions of concern recorded against a DOI in Crossref, from the publisher
+    or Retraction Watch: [{kind: retraction|correction|concern|other, type, label, source, notice_doi, date}].
+    Reads the work's own updated-by list and the notices that point at it (filter=updates:DOI). Empty if none."""
+    doi = doi.lower().removeprefix("https://doi.org/")
+    found = []
+    work = _get(f"https://api.crossref.org/works/{doi}").json()["message"]
+    found += [_update(u) for u in work.get("updated-by", []) if isinstance(u, dict)]
+    for it in _get("https://api.crossref.org/works", filter=f"updates:{doi}", rows=20).json()["message"]["items"]:
+        found += [_update(u, it.get("DOI")) for u in it.get("update-to", [])
+                  if isinstance(u, dict) and str(u.get("DOI", "")).lower() == doi]
+    seen, out = set(), []
+    for u in found:  # the same notice can come from the work, the notice and both sources
+        if (key := (u["kind"], u["notice_doi"], u["source"])) not in seen:
+            seen.add(key)
+            out.append(u)
+    return out
+
+
 _ATOM = {"a": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
 
 
@@ -128,6 +160,37 @@ def semantic_scholar(query: str, limit: int = 10) -> list[dict]:
     return out
 
 
+_EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
+
+
+def pubmed(query: str, limit: int = 10) -> list[dict]:
+    """PubMed via NCBI E-utilities (no key needed at 3 requests/s): search ids, then fetch title, abstract, authors,
+    year, journal and DOI. Indexed journal articles count as peer reviewed; PubMed Central copies get a link."""
+    ids = _get(f"{_EUTILS}/esearch.fcgi", db="pubmed", term=query, retmax=limit, sort="relevance", retmode="json").json()
+    ids = ids.get("esearchresult", {}).get("idlist", [])
+    if not ids:
+        return []
+    root = ET.fromstring(_get(f"{_EUTILS}/efetch.fcgi", db="pubmed", id=",".join(ids), retmode="xml").text)
+    out = []
+    for a in root.findall(".//PubmedArticle"):
+        art = a.find(".//Article")
+        if art is None:
+            continue
+        text = lambda el: re.sub(r"\s+", " ", "".join(el.itertext())).strip() if el is not None else ""  # noqa: E731
+        ids_ = {i.get("IdType"): (i.text or "").strip() for i in a.findall(".//PubmedData/ArticleIdList/ArticleId")}
+        year = a.findtext(".//JournalIssue/PubDate/Year") or (a.findtext(".//JournalIssue/PubDate/MedlineDate") or "")[:4]
+        authors = [f"{x.findtext('ForeName') or x.findtext('Initials') or ''} {x.findtext('LastName') or ''}".strip()
+                   for x in art.findall(".//AuthorList/Author") if x.findtext("LastName")]
+        abstract = " ".join(text(t) for t in art.findall(".//Abstract/AbstractText")) or None
+        types = {text(t) for t in art.findall(".//PublicationTypeList/PublicationType")}
+        out.append(_rec("pubmed", text(art.find("ArticleTitle")), authors, int(year) if year.isdigit() else None,
+                        ids_.get("doi"), f"https://pubmed.ncbi.nlm.nih.gov/{ids_.get('pubmed', '')}/", abstract,
+                        text(art.find(".//Journal/Title")) or None, "Preprint" in types,
+                        peer_reviewed=None if "Preprint" in types else True,
+                        pdf_url=f"https://www.ncbi.nlm.nih.gov/pmc/articles/{ids_['pmc']}/pdf/" if ids_.get("pmc") else None))
+    return out
+
+
 def web(query: str, limit: int = 10) -> list[dict]:
     """General web results via DuckDuckGo (pip install ddgs). Unofficial and rate-limited: fine for a
     personal project, not for production."""
@@ -138,7 +201,7 @@ def web(query: str, limit: int = 10) -> list[dict]:
 
 
 PROVIDERS = {"openalex": openalex, "crossref": crossref, "arxiv": arxiv,
-             "semantic_scholar": semantic_scholar, "web": web}
+             "semantic_scholar": semantic_scholar, "pubmed": pubmed, "web": web}
 
 
 def _key(r: dict) -> str:

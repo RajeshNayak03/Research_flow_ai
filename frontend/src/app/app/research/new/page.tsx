@@ -1,19 +1,30 @@
 "use client";
 import { useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
 import { Suspense, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Link2, Paperclip, Plus, X } from "lucide-react";
 import { Badge, Button, Card, Field, PageHeader, cx, inputCls } from "@/components/ui";
-import { ACADEMIC_PROVIDERS, getDocuments, parseDomains, getProjects, startResearch, uploadDocument, type Provider, type SourceFilters } from "@/lib/api";
+import { ACADEMIC_PROVIDERS, getDocuments, parseDomains, getProjects, routeQuestion, startResearch, uploadDocument, addDocumentUrl, type Provider, type RouteResult, type RunBudget, type RunMode, type SourceFilters } from "@/lib/api";
 import { runSession } from "@/components/ResearchRun";
 import { pickResult, type ModeId } from "@/lib/mock-data";
 import { MODES, modeById } from "@/lib/modes";
 import { STYLES } from "@/lib/citations";
 import { useApp, type ResearchFilters } from "@/lib/store";
 
-const ACCEPT = ".pdf,.docx,.txt,.md";
+// Source code files are accepted for technical research (same list as ai_engine CODE_EXT).
+const ACCEPT = ".pdf,.docx,.pptx,.txt,.md,.py,.js,.jsx,.ts,.tsx,.java,.go,.rs,.c,.h,.cpp,.hpp,.cs,.rb,.php,.kt,.swift,.scala,.sql,.sh,.json,.yaml,.yml,.toml,.ipynb";
+const ROUTED: Record<RouteResult["mode"], ModeId> = { quick: "quick", document: "document", deep: "deep", academic: "academic",
+  comparative: "comparative", technical: "technical", fact_check: "factcheck", data: "data" };
 const MAX_MB = 25; // same limit the backend enforces
 const QUICK_PLAN = ["Understand the question", "Retrieve evidence from selected sources", "Draft answer with citations", "Validate every citation"];
+
+// Per-run budgets (workflow §2 "Select mode and budget"). The run stops as a partial report when one runs out.
+const BUDGETS: Record<string, { label: string; budget: RunBudget }> = {
+  small: { label: "Small: up to 10 min, 30 model calls, 8 searches", budget: { max_seconds: 600, max_model_calls: 30, max_search_calls: 8 } },
+  standard: { label: "Standard: up to 30 min, 60 model calls, 24 searches", budget: { max_seconds: 1800, max_model_calls: 60, max_search_calls: 24 } },
+  large: { label: "Large: up to 60 min, 150 model calls, 48 searches", budget: { max_seconds: 3600, max_model_calls: 150, max_search_calls: 48 } },
+};
 
 const DEFAULT_FILTERS: ResearchFilters = {
   dateFrom: "", dateTo: "", region: "", preferred: "", excluded: "", level: "Intermediate",
@@ -28,7 +39,8 @@ function Composer() {
   const docs = useQuery({ queryKey: ["documents"], queryFn: () => getDocuments() });
 
   const [question, setQuestion] = useState(params.get("q") ?? "");
-  const [mode, setMode] = useState<ModeId>((params.get("mode") as ModeId) ?? "quick");
+  const [mode, setMode] = useState<ModeId>((params.get("mode") as ModeId) ?? "auto");
+  const [routed, setRouted] = useState<RouteResult | null>(null); // the automatic choice, shown before anything runs
   const [chosen, setProjectId] = useState(params.get("project") ?? "");
   const projectId = chosen || projects.data?.[0]?.id || "";
   const [selected, setSelected] = useState<string[]>([]);
@@ -44,7 +56,8 @@ function Composer() {
   const [web, setWeb] = useState(false);
   const [peerReviewed, setPeerReviewed] = useState(false);
   const [preprints, setPreprints] = useState(true);
-  const agentMode = mode === "deep" || mode === "academic" || mode === "factcheck";
+  const [budget, setBudget] = useState("standard");
+  const agentMode = ["deep", "academic", "comparative", "technical", "factcheck"].includes(mode);
 
   const f = (k: keyof ResearchFilters) => ({ value: filters[k], onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setFilters({ ...filters, [k]: e.target.value }) });
 
@@ -76,12 +89,24 @@ function Composer() {
     const domains = parseDomains(filters.preferred), excluded = parseDomains(filters.excluded);
     if (agentMode && (!domains || !excluded)) { setShowFilters(true); return setError("Domains must look like nature.com or arxiv.org, separated by commas."); }
     setSubmitting(true);
+    if (mode === "auto") { // route first, show the choice and its reason; the next click runs it (or the user picks another)
+      try {
+        const r = await routeQuestion(projectId, question.trim());
+        setRouted(r); setMode(ROUTED[r.mode]);
+      } catch (err) { setError((err as Error).message); }
+      return setSubmitting(false);
+    }
+    if (mode === "data") { setSubmitting(false); return router.push("/app/data"); }
     const m = modeById(mode);
     // Upload new files into the project first; the run page waits for them to finish processing.
     const uploaded: string[] = [];
     for (const x of files.filter((f) => !f.error)) {
       try { uploaded.push((await uploadDocument(projectId, x.file)).doc.id); }
       catch (err) { setSubmitting(false); return setError(`${x.name}: ${(err as Error).message}`); }
+    }
+    for (const u of urls) {
+      try { uploaded.push((await addDocumentUrl(projectId, u)).doc.id); }
+      catch (err) { setSubmitting(false); return setError(`${u}: ${(err as Error).message}`); }
     }
     if (agentMode) { // real agent: the server proposes the plan, saves the run, and waits for approval
       const providers: Provider[] = [...(papers || mode === "academic" ? ACADEMIC_PROVIDERS : []), ...(web && mode !== "academic" ? ["web" as const] : [])];
@@ -90,7 +115,7 @@ function Composer() {
         peer_reviewed_only: peerReviewed, domains: domains ?? [], exclude_domains: excluded ?? [] };
       try {
         const run = await startResearch(projectId, question.trim(), [...selected, ...uploaded].length ? [...selected, ...uploaded] : undefined,
-          { mode: mode === "factcheck" ? "fact_check" : mode as "deep" | "academic", providers, filters: sourceFilters });
+          { mode: mode === "factcheck" ? "fact_check" : mode as RunMode, providers, filters: sourceFilters, routing: routed, budget: BUDGETS[budget].budget });
         addSession(runSession(run));
         return router.push(`/app/projects/${projectId}/research/${run.id}`);
       } catch (err) { setSubmitting(false); return setError((err as Error).message); }
@@ -169,7 +194,7 @@ function Composer() {
               <div className="flex flex-col gap-1 text-sm">
                 <label className="flex min-h-10 items-center gap-3 rounded-lg px-2 hover:bg-surface-2">
                   <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={papers || mode === "academic"} disabled={mode === "academic"} onChange={(e) => setPapers(e.target.checked)} />
-                  Papers: OpenAlex, arXiv, Crossref, Semantic Scholar <span className="text-muted">(open-access full text when available, otherwise abstracts)</span></label>
+                  Papers: OpenAlex, arXiv, Crossref, Semantic Scholar, PubMed <span className="text-muted">(open-access full text when available, otherwise abstracts)</span></label>
                 {mode !== "academic" && (
                   <label className="flex min-h-10 items-center gap-3 rounded-lg px-2 hover:bg-surface-2">
                     <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={web} onChange={(e) => setWeb(e.target.checked)} />
@@ -182,6 +207,11 @@ function Composer() {
                   <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={preprints && !peerReviewed} disabled={peerReviewed} onChange={(e) => setPreprints(e.target.checked)} />
                   Include preprints</label>
               </div>
+              <label className="mt-3 flex flex-col gap-1 text-sm"><span className="font-medium">Run budget</span>
+                <select className={inputCls} value={budget} onChange={(e) => setBudget(e.target.value)}>
+                  {Object.entries(BUDGETS).map(([k, b]) => <option key={k} value={k}>{b.label}</option>)}
+                </select>
+                <span className="text-xs text-muted">If a limit is reached the run stops and reports what it found so far, marked as partial.</span></label>
               <p className="mt-1 text-xs text-muted">Found sources are added to this project with their DOI or link, and cited like your files. Date and domain filters are under Filters below.</p>
             </fieldset>
           )}
@@ -191,7 +221,7 @@ function Composer() {
               <p className="mb-2 text-sm font-medium">Upload files</p>
               <label className="flex min-h-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-line px-3 text-center text-sm text-muted hover:border-primary/50 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent">
                 <Paperclip className="size-5" /> Choose files or drop them here
-                <span className="text-xs">PDF, DOCX, TXT · up to {MAX_MB} MB · added to the project</span>
+                <span className="text-xs">PDF, DOCX, PPTX, TXT, source code · up to {MAX_MB} MB · added to the project</span>
                 <input type="file" multiple accept={ACCEPT} className="sr-only" onChange={(e) => addFiles(e.target.files)} />
               </label>
               <ul className="mt-2 flex flex-col gap-1 text-sm">
@@ -205,7 +235,7 @@ function Composer() {
               </ul>
             </div>
             <div>
-              <p className="mb-2 text-sm font-medium">Add URLs <span className="font-normal text-muted">(fetched from Phase 3)</span></p>
+              <p className="mb-2 text-sm font-medium">Add URLs <span className="font-normal text-muted">(web pages or PDFs, added to the project)</span></p>
               <div className="flex gap-2">
                 <label className="sr-only" htmlFor="url-in">URL</label>
                 <input id="url-in" className={cx(inputCls, "flex-1")} placeholder="https://…" value={urlDraft} onChange={(e) => setUrlDraft(e.target.value)}
@@ -260,9 +290,18 @@ function Composer() {
           )}
         </Card>
 
+        {routed && (
+          <Card role="status" className="border-primary/40">
+            <p className="font-medium">Suggested mode: {modeById(ROUTED[routed.mode]).label}{mode !== ROUTED[routed.mode] && <span className="font-normal text-muted"> (you changed it to {modeById(mode).label})</span>}</p>
+            {routed.reason && <p className="mt-1 text-sm text-ink-2">{routed.reason}</p>}
+            {routed.assumptions.length > 0 && <ul className="mt-2 list-disc pl-5 text-sm text-muted">{routed.assumptions.map((a) => <li key={a}>Assumed: {a}</li>)}</ul>}
+            <p className="mt-2 text-xs text-muted">{routed.by === "model" ? "Picked by the light model from your question only." : "Picked by keyword rules because no model answered."} Change the mode above if it's wrong, then start.</p>
+            {routed.mode === "data" && <p className="mt-2 text-sm">Data analysis runs on its own screen: <Link href="/app/data" className="text-primary underline">open Data analysis</Link>.</p>}
+          </Card>
+        )}
         <div className="flex flex-wrap items-center justify-end gap-3">
-          <p className="max-w-md text-sm text-muted">{modeById(mode).needsPlan ? "You will review the plan before anything runs." : "Runs immediately with a bounded search."} Answers built from your documents use the local model unless the project allows cloud AI.</p>
-          <Button type="submit" disabled={submitting} className="min-h-11 px-6">{modeById(mode).needsPlan ? "Create plan" : "Start research"}</Button>
+          <p className="max-w-md text-sm text-muted">{mode === "auto" ? "First the mode is picked and shown to you; nothing runs until you confirm." : modeById(mode).needsPlan ? "You will review the plan before anything runs." : "Runs immediately with a bounded search."} Answers built from your documents use the local model unless the project allows cloud AI.</p>
+          <Button type="submit" disabled={submitting} className="min-h-11 px-6">{mode === "auto" ? "Pick mode" : modeById(mode).needsPlan ? "Create plan" : "Start research"}</Button>
         </div>
       </form>
     </div>

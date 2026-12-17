@@ -1,5 +1,6 @@
-"""Report export from a saved research run (MS §5.15, API §11): Markdown, HTML, PDF, DOCX, and references as
-BibTeX or RIS, with APA or IEEE reference lists. Deterministic: everything comes from the saved result and
+"""Report export from a saved research run (MS §5.15, API §11): Markdown, HTML, PDF, DOCX, PPTX, the claim and
+reference tables as CSV or Excel, and references as BibTeX or RIS, with APA, IEEE, MLA, Harvard or Chicago
+(author-date) reference lists. Deterministic: everything comes from the saved result and
 document metadata, and a missing author, year or DOI stays missing (workflow §10: never invent one).
 
 The report is built once as a list of blocks, then each format renders the same blocks."""
@@ -8,7 +9,7 @@ import io
 import re
 
 PROVIDER = {"openalex": "OpenAlex", "crossref": "Crossref", "arxiv": "arXiv", "semantic_scholar": "Semantic Scholar",
-            "web": "web search"}
+            "pubmed": "PubMed", "url": "a link added by the user", "web": "web search"}
 
 
 # ---------- references ----------
@@ -39,6 +40,37 @@ def _ieee_authors(authors: list[str]) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + (", and " if len(names) > 2 else " and ") + names[-1]
 
 
+def _full(last: str, given: list[str], inverted: bool) -> str:
+    return f"{last}, {' '.join(given)}".rstrip(", ") if inverted else f"{' '.join(given)} {last}".strip()
+
+
+def _mla_authors(authors: list[str]) -> str:
+    """MLA 9: one author 'Last, First'; two 'Last, First, and First Last'; three or more 'Last, First, et al.'"""
+    a = list(map(_split, authors))
+    if len(a) >= 3:
+        return _full(*a[0], True) + ", et al"
+    return _full(*a[0], True) + (f", and {_full(*a[1], False)}" if len(a) == 2 else "")
+
+
+def _harvard_authors(authors: list[str]) -> str:
+    names = [f"{last}, {_initials(given)}".rstrip(", ") for last, given in map(_split, authors)]
+    if len(names) > 3:
+        return names[0] + " et al."
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _chicago_authors(authors: list[str]) -> str:
+    """Chicago author-date: first author inverted, the rest 'First Last'; more than 10 -> first seven, et al."""
+    a = list(map(_split, authors))
+    if len(a) > 10:
+        return ", ".join([_full(*a[0], True), *(_full(*x, False) for x in a[1:7])]) + ", et al"
+    names = [_full(*a[0], True), *(_full(*x, False) for x in a[1:])]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + ", and " + names[-1]
+
+
+STYLE_NAMES = {"apa": "APA", "ieee": "IEEE", "mla": "MLA", "harvard": "Harvard", "chicago": "Chicago"}
+
+
 def _meta(c: dict, doc) -> dict:
     s = (doc.source if doc is not None else None) or {}
     return {"title": (doc.filename if doc is not None else c["filename"]), "authors": s.get("authors") or [],
@@ -67,6 +99,23 @@ def reference(c: dict, doc, style: str) -> str:
         elif m["url"]:
             out += f" [Online]. Available: {m['url']}"
         return (f"[{c['n']}] " if c.get("n") else "") + out
+    num = f"{c['n']}. " if c.get("n") else ""
+    at = f" ({page})" if page else ""
+    where = "Uploaded document" if m["uploaded"] else m["venue"]
+    if style == "mla":
+        head = (_end(_mla_authors(m["authors"])) + " " if m["authors"] else "") + f"\u201c{_end(m['title'])}\u201d"
+        tail = ", ".join(str(x) for x in [where, m["year"]] if x)
+        return num + head + (f" {tail}." if tail else "") + (f" {link}." if link else "") + at
+    if style == "harvard":
+        year = f"({m['year']})" if m["year"] else "(no date)"
+        head = f"{_harvard_authors(m['authors'])} {year}" if m["authors"] else f"{m['title']} {year}"
+        title = f" \u2018{m['title']}\u2019," if m["authors"] else ","
+        return num + head + title + (f" {where}." if where else "") + (f" Available at: {link}." if link else "") + at
+    if style == "chicago":
+        year = str(m["year"]) if m["year"] else "n.d."
+        head = f"{_end(_chicago_authors(m['authors']))} {year}." if m["authors"] else f"{_end(m['title'])} {year}."
+        title = f" \u201c{_end(m['title'])}\u201d" if m["authors"] else ""
+        return num + head + title + (f" {_end(where)}" if where else "") + (f" {link}." if link else "") + at
     # APA 7
     year = f"({m['year']})" if m["year"] else "(n.d.)"
     head = f"{_apa_authors(m['authors'])} {year}. {_end(m['title'])}" if m["authors"] else f"{_end(m['title'])} {year}."
@@ -167,18 +216,25 @@ def blocks(run, docs: dict, style: str) -> list[tuple[str, str]]:
         b += [("p", para) for para in (res.get("answer") or "").split("\n") if para.strip()]
         if res.get("claims"):
             b.append(("h2", "Claim checks"))
-            b += [("li", f"{c['text']} ({c['verdict']}{': ' + c['reason'] if c.get('reason') else ''})") for c in res["claims"]]
+            b += [("li", f"{c['text']} ({c['verdict']}{': ' + c['reason'] if c.get('reason') else ''})"
+                   + (" Sources: " + ", ".join(f"[{s['citation']}] {s['stance']}" for s in c["stances"]) + "." if c.get("stances") else ""))
+                  for c in res["claims"]]
         if res.get("contradictions"):
             b.append(("h2", "Where sources disagree"))
             for c in res["contradictions"]:
                 b.append(("p", c["topic"]))
                 b += [("li", f"[{s['citation']}] {s['position']}") for s in c["sides"]]
+        if res.get("comparison"):
+            t = res["comparison"]
+            b += [("h2", "Comparison"), ("p", f"{', '.join(t['items'])} compared on {', '.join(t['dimensions'])}. "
+                                              "Each cell was checked against the passage it cites.")]
+            b += [("li", f"{c['item']}, {c['dimension']}: {c['text']}") for c in t["cells"]]
 
     if res.get("limitations"):
         b.append(("h2", "Limitations"))
         b += [("li", x) for x in res["limitations"]]
     if res.get("citations"):
-        b.append(("h2", f"References ({'IEEE' if style == 'ieee' else 'APA'})"))
+        b.append(("h2", f"References ({STYLE_NAMES[style]})"))
         first: dict[str, int] = {}  # one full reference per source; later passages of it point back
         for c in res["citations"]:
             if c["document_id"] in first:
@@ -248,8 +304,87 @@ def docx(b: list[tuple[str, str]]) -> bytes:
     return buf.getvalue()
 
 
+def tables(run, docs: dict, style: str) -> dict[str, list[list]]:
+    """The report's structured parts as sheets: claims with verdicts and stances, the comparison, and references."""
+    res = run.result
+    out = {"Claims": [["Claim", "Verdict", "Reason", "Citations", "Stances"]] + [
+        [c["text"], c["verdict"], c.get("reason", ""), ", ".join(f"[{n}]" for n in c.get("citations", [])),
+         "; ".join(f"[{s['citation']}] {s['stance']}" for s in c.get("stances") or [])] for c in res.get("claims") or []]}
+    if res.get("evidence"):  # fact check
+        out["Evidence"] = [["Citation", "Relation", "Rationale"]] + [[f"[{e['citation']}]", e["relation"], e["rationale"]]
+                                                                    for e in res["evidence"]]
+    if res.get("comparison"):
+        out["Comparison"] = [["Item", "Dimension", "Verdict", "Statement", "Citations"]] + [
+            [c["item"], c["dimension"], c["verdict"], c["text"], ", ".join(f"[{n}]" for n in c["citations"])]
+            for c in res["comparison"]["cells"]]
+    out["References"] = [["N", "Document", "Page", "Passage", "Reference"]] + [
+        [c["n"], c.get("filename", ""), c.get("page"), (c.get("text") or "")[:500], reference({**c, "n": None}, docs.get(c["document_id"]), style)]
+        for c in res.get("citations") or []]
+    return out
+
+
+def csv_(t: dict[str, list[list]]) -> bytes:
+    """One CSV of claims (or fact-check evidence) followed, after a blank row, by the references."""
+    import csv
+
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    main = "Evidence" if "Evidence" in t else "Claims"
+    w.writerows(t[main]); w.writerow([]); w.writerows(t["References"])
+    return ("\ufeff" + buf.getvalue()).encode()  # BOM so Excel opens UTF-8 correctly
+
+
+def xlsx(t: dict[str, list[list]]) -> bytes:
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+
+    wb = Workbook()
+    wb.remove(wb.active)
+    for name, rows in t.items():
+        ws = wb.create_sheet(name)
+        for r in rows:
+            ws.append(r)
+        for cell in ws[1]:
+            cell.font = Font(bold=True)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def pptx(b: list[tuple[str, str]]) -> bytes:
+    """Title slide, then one slide per report section; long sections continue on more slides."""
+    from pptx import Presentation
+    from pptx.util import Pt
+
+    deck = Presentation()
+    first = deck.slides.add_slide(deck.slide_layouts[0])
+    first.shapes.title.text = b[0][1]
+    first.placeholders[1].text = next((t for k, t in b if k == "small"), "")
+    sections, cur = [], None
+    for kind, text in b[2:]:
+        if kind == "h2":
+            cur = [text, []]
+            sections.append(cur)
+        elif cur is not None:
+            cur[1].append((kind, text))
+    for title, items in sections:
+        for i in range(0, max(len(items), 1), 6):  # shortcut: 6 items per slide, no measuring of text height
+            slide = deck.slides.add_slide(deck.slide_layouts[1])
+            slide.shapes.title.text = title + (" (continued)" if i else "")
+            tf = slide.placeholders[1].text_frame
+            for j, (kind, text) in enumerate(items[i:i + 6]):
+                p = tf.paragraphs[0] if j == 0 else tf.add_paragraph()
+                p.text, p.level = text[:600], 1 if kind == "li" else 0
+                p.font.size = Pt(14)
+    buf = io.BytesIO()
+    deck.save(buf)
+    return buf.getvalue()
+
+
 MEDIA = {"md": "text/markdown; charset=utf-8", "html": "text/html; charset=utf-8", "pdf": "application/pdf",
          "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+         "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+         "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "csv": "text/csv; charset=utf-8",
          "bib": "application/x-bibtex; charset=utf-8", "ris": "application/x-research-info-systems; charset=utf-8"}
 
 
@@ -259,9 +394,12 @@ def render(run, docs: dict, fmt: str, style: str) -> tuple[bytes, str, str]:
         return bibtex(cites, docs).encode(), MEDIA[fmt], "bib"
     if fmt == "ris":
         return ris(cites, docs).encode(), MEDIA[fmt], "ris"
+    if fmt in ("csv", "xlsx"):
+        t = tables(run, docs, style)
+        return (csv_(t) if fmt == "csv" else xlsx(t)), MEDIA[fmt], fmt
     b = blocks(run, docs, style)
     data = {"md": lambda: markdown(b).encode(), "html": lambda: to_html(b, run.question).encode(),
-            "pdf": lambda: pdf(b, run.question), "docx": lambda: docx(b)}[fmt]()
+            "pdf": lambda: pdf(b, run.question), "docx": lambda: docx(b), "pptx": lambda: pptx(b)}[fmt]()
     return data, MEDIA[fmt], fmt
 
 

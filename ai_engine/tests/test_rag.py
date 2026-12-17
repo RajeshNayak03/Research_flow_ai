@@ -53,3 +53,41 @@ def test_gateway_adapter_reads_real_completion(monkeypatch):
     text, meta = llm._gateway([{"role": "user", "content": "q"}], purpose="answer", private=True)
     assert text == "ok [E1]"
     assert meta == {"provider": "local", "model": "ollama/qwen2.5:7b", "fallback": True, "fallback_reason": "Gemini unavailable"}
+
+
+def test_follow_up_is_rewritten_from_history_and_stays_local(eng, pdf, fake_llm):
+    eng.ingest_document("p", "d", str(pdf))
+    fake_llm.standalone = "Which enzyme fixes carbon dioxide in the Calvin cycle?"
+    history = [{"role": "user", "content": "What does the paper say about photosynthesis?"},
+               {"role": "assistant", "content": "It converts light into chemical energy [1]."}]
+    events = list(eng.answer_stream("p", "and which enzyme does it?", history=history))
+    assert events[0] == {"type": "standalone", "question": fake_llm.standalone}
+    call = next(c for c in fake_llm.calls if "prompt" in c)
+    assert call["private"] and "converts light" in call["prompt"]  # earlier answers quote documents: local only
+    done = events[-1]
+    assert done["standalone"] == fake_llm.standalone and done["citations"][0]["page"] == 2  # searched the rewrite
+
+
+def test_no_history_means_no_rewrite_call(eng, pdf, fake_llm):
+    eng.ingest_document("p", "d", str(pdf))
+    events = list(eng.answer_stream("p", "Which enzyme fixes carbon?"))
+    assert events[0]["type"] == "evidence" and events[-1]["standalone"] is None
+    assert not any("prompt" in c for c in fake_llm.calls)
+
+
+def test_hyde_passage_is_an_extra_search_query_only_when_enabled(monkeypatch):
+    from ai_engine.rag import rewrite
+    replies = {"rewrite": '{"queries": ["q2"]}', "hyde": '{"passage": "Transformers use self attention."}'}
+    monkeypatch.setattr(rewrite, "complete", lambda msgs, **kw: (replies["hyde" if "hypothetical" in msgs[0]["content"]
+                                                                       or "paragraph" in msgs[0]["content"] else "rewrite"], {}))
+    assert rewrite.rewrite_query("What do transformers use?", hyde=False) == ["What do transformers use?", "q2"]
+    assert rewrite.rewrite_query("What do transformers use?", hyde=True) == ["What do transformers use?", "q2",
+                                                                            "Transformers use self attention."]
+
+
+def test_prompts_are_versioned_files():
+    from ai_engine import prompts
+    from ai_engine.rag.answer import INSUFFICIENT, SYSTEM
+
+    assert len(prompts.versions()) >= 15 and len(prompts.VERSION) == 10
+    assert INSUFFICIENT in SYSTEM and not SYSTEM.endswith("\n")

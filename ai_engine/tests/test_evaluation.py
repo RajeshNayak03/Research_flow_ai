@@ -110,3 +110,53 @@ def test_scifact_scores_documents_and_fact_check_labels(fake_llm):
     # (rightly) insufficient there; dense retrieval always returns passages, which the fake then "supports".
     assert m["judged"] == 3 and m["label_accuracy"] == 0.667 and m["confusion"]["insufficient->insufficient"] == 1
     assert res["dense"]["label_accuracy"] == 0.333 and res["dense"]["confusion"]["contradicted->supported"] == 1
+
+
+def _fake_gateway(monkeypatch, route, base="http://127.0.0.1:9"):
+    import types
+    gw = types.ModuleType("llm_gateway")
+    gw.targets = lambda **kw: [types.SimpleNamespace(provider=p, model=m) for p, m in route]
+    gw.config = types.SimpleNamespace(OLLAMA_BASE=base)
+    monkeypatch.setitem(__import__("sys").modules, "llm_gateway", gw)
+
+
+def _exit_message(fn):
+    import pytest
+    with pytest.raises(SystemExit) as e:
+        fn()
+    return str(e.value)
+
+
+def test_check_llm_hint_matches_the_import_failure(monkeypatch):
+    import builtins
+    real = builtins.__import__
+
+    def fake(missing):
+        def imp(name, *a, **kw):
+            if name == "llm_gateway":
+                raise ModuleNotFoundError(f"No module named {missing!r}", name=missing)
+            return real(name, *a, **kw)
+        return imp
+
+    monkeypatch.setattr(builtins, "__import__", fake("llm_gateway"))
+    assert "PYTHONPATH" in _exit_message(run_eval.check_llm)
+    monkeypatch.setattr(builtins, "__import__", fake("litellm"))
+    msg = _exit_message(run_eval.check_llm)
+    assert "'litellm' is missing" in msg and "PYTHONPATH" not in msg
+
+
+def test_check_llm_fails_fast_when_ollama_is_down_or_missing_the_model(monkeypatch, capsys):
+    import io
+    _fake_gateway(monkeypatch, [("local", "ollama_chat/qwen3:8b")])  # nothing listens on port 9
+    assert "not reachable" in _exit_message(run_eval.check_llm)
+
+    tags = lambda *a, **kw: io.BytesIO(b'{"models": [{"name": "llama3:latest"}]}')
+    monkeypatch.setattr(run_eval.urllib.request, "urlopen", tags)
+    assert "ollama pull qwen3:8b" in _exit_message(run_eval.check_llm)
+
+    _fake_gateway(monkeypatch, [("local", "ollama_chat/llama3")])
+    run_eval.check_llm()  # "llama3" means llama3:latest, which is pulled
+
+    _fake_gateway(monkeypatch, [("cloud", "gemini/x"), ("local", "ollama_chat/qwen3:8b")])
+    run_eval.check_llm()  # Gemini can still answer, so only warn
+    assert "warning" in capsys.readouterr().err

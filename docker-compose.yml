@@ -7,6 +7,10 @@ services:
     environment:
       # Default: the Ollama already running on this computer. With `--profile ollama`, set OLLAMA_BASE=http://ollama:11434.
       OLLAMA_BASE: ${OLLAMA_BASE:-http://host.docker.internal:11434}
+      # Windows values from a laptop's backend/.env would break inside the Linux container.
+      DATA_DIR: /data
+      TESSERACT_CMD: tesseract
+      RF_DEVICE: cpu
     extra_hosts: ["host.docker.internal:host-gateway"]
     volumes: [data:/data, models:/models]
     restart: unless-stopped

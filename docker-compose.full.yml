@@ -11,6 +11,9 @@ x-switches: &switches
   NEO4J_PASSWORD: ${NEO4J_PASSWORD:-researchflow}
   CLAMAV_HOST: clamav:3310
   OLLAMA_BASE: ${OLLAMA_BASE:-http://host.docker.internal:11434}
+  DATA_DIR: /data
+  TESSERACT_CMD: tesseract
+  RF_DEVICE: cpu
 
 services:
   backend:

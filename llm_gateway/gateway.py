@@ -57,6 +57,42 @@ def targets(private: bool = False, allow_cloud: bool = False, purpose: str = "ge
     return [local]
 
 
+_PII = [  # order matters: cards before phones, so a 16-digit number isn't half-masked as a phone
+    ("EMAIL", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")),
+    ("CARD", re.compile(r"\b\d(?:[ -]?\d){12,18}\b")),
+    ("ID", re.compile(r"\b\d{3}-\d{2}-\d{4}\b|\b\d{4} \d{4} \d{4}\b|\b[A-Z]{5}\d{4}[A-Z]\b")),  # SSN, Aadhaar, PAN
+    ("PHONE", re.compile(r"(?<![\w./-])\+?\(?\d[\d ()-]{7,}\d(?!\w)")),
+]
+
+
+def _luhn(digits: str) -> bool:
+    total = sum(int(d) if i % 2 == 0 else sum(divmod(int(d) * 2, 10)) for i, d in enumerate(reversed(digits)))
+    return total % 10 == 0
+
+
+def _keep(label: str, s: str) -> bool:
+    digits = "".join(c for c in s if c.isdigit())
+    if label == "CARD":
+        return not _luhn(digits)  # an ISBN or a table value, not a card number
+    if label == "PHONE":
+        # 9-12 digits, or up to 15 with a +country code; fewer is a range, 13 without + is an ISBN
+        return not 9 <= len(digits) <= (15 if s.startswith("+") else 12)
+    return False
+
+
+def redact(text: str) -> str:
+    """Mask personal identifiers. Years, page ranges, statistics, DOIs and ISBNs are left alone."""
+    for label, rx in _PII:
+        text = rx.sub(lambda m: m[0] if _keep(label, m[0]) else f"[{label}]", text)
+    return text
+
+
+def _outgoing(t: Target, messages: list[dict], private: bool) -> list[dict]:
+    if t.provider != "cloud" or not private or not config.PII_REDACT:
+        return messages
+    return [{**m, "content": redact(m["content"])} if isinstance(m.get("content"), str) else m for m in messages]
+
+
 def _kwargs(t: Target, json_mode: bool, max_tokens: int | None) -> dict:
     kw: dict[str, Any] = {"timeout": config.CLOUD_TIMEOUT if t.provider == "cloud" else config.LOCAL_TIMEOUT}
     if t.provider == "cloud":
@@ -107,7 +143,8 @@ async def acomplete(messages: list[dict], *, purpose: str = "general", json_mode
     for i, t in enumerate(targets(private, allow_cloud, purpose)):
         start = time.monotonic()
         try:
-            resp = await litellm.acompletion(model=t.model, messages=messages, **_kwargs(t, json_mode, max_tokens))
+            resp = await litellm.acompletion(model=t.model, messages=_outgoing(t, messages, private),
+                                             **_kwargs(t, json_mode, max_tokens))
         except Exception as e:  # 429, timeout, connection refused, bad key: all mean "try the next model"
             _record(t, purpose, start, {}, i > 0, False, user_id)
             errors.append(_reason(t, e))
@@ -128,7 +165,7 @@ async def astream(messages: list[dict], *, purpose: str = "answer", max_tokens: 
     for i, t in enumerate(targets(private, allow_cloud, purpose)):
         start, started, usage = time.monotonic(), False, {}
         try:
-            resp = await litellm.acompletion(model=t.model, messages=messages, stream=True,
+            resp = await litellm.acompletion(model=t.model, messages=_outgoing(t, messages, private), stream=True,
                                              stream_options={"include_usage": True},
                                              **_kwargs(t, False, max_tokens))
             async for part in resp:

@@ -42,13 +42,22 @@ class ScriptedLLM:
         self.contradictions = []  # what the contradiction finder returns
         self.relation = "supports"  # fact-check label for every passage
         self.extraction = {}  # paper extraction reply
+        self.review = {}  # literature review replies by prompt: "themes", "gaps", "screen"
+        self.graph = {}  # knowledge-graph extraction reply
+        self.standalone = None  # follow-up rewrite reply; None = no usable answer
+        self.route = None  # routing reply: {"mode": ..., "reason": ...}; None = no usable answer
 
     def __call__(self, messages, *, purpose, json_mode=False, private=False, allow_cloud=False):
         self.calls.append({"purpose": purpose, "private": private, "allow_cloud": allow_cloud})
         meta = {"provider": "fake", "model": "fake-1", "fallback": False, "fallback_reason": None}
         prompt = messages[-1]["content"]
+        if purpose == "plan" and '"mode"' in prompt:
+            return json.dumps(self.route) if self.route else "not json", meta
         if purpose == "plan":
             return json.dumps({"subquestions": ["sub question one"]}), meta
+        if purpose == "rewrite" and "standalone question" in prompt:
+            self.calls[-1]["prompt"] = prompt
+            return (json.dumps({"question": self.standalone}) if self.standalone else "not json"), meta
         if purpose == "rewrite":
             return json.dumps({"queries": ["alternate phrasing"]}), meta
         if purpose == "verify" and '"contradictions"' in prompt:
@@ -57,12 +66,25 @@ class ScriptedLLM:
             ids = dict.fromkeys(re.findall(r"^\[(E\d+)\]", prompt, re.M))
             return json.dumps({"labels": [{"evidence_id": i, "relation": self.relation, "rationale": "r"}
                                           for i in ids]}), meta
+        if purpose == "verify" and '"group": 1' in prompt:  # theme names
+            return json.dumps(self.review.get("themes", {})), meta
+        if purpose == "verify" and '"gaps"' in prompt:
+            return json.dumps(self.review.get("gaps", {})), meta
+        if purpose == "verify" and '"decision"' in prompt:  # screening
+            return json.dumps(self.review.get("screen", {})), meta
+        if purpose == "verify" and '"relations"' in prompt:
+            return json.dumps(self.graph), meta
         if purpose == "verify" and '"sample_size"' in prompt:  # paper extraction
             return json.dumps(self.extraction), meta
         if purpose == "verify":
             n = len(re.findall(r"^Claim \d+:", prompt, re.M))
             return json.dumps({"verdicts": [{"claim": i, "verdict": self.verdict, "reason": "x"}
                                             for i in range(1, n + 1)]}), meta
+        if '"cells"' in prompt:  # comparison table: one cell per item citing the first passage
+            first = re.search(r"^\[(E\d+)\]", prompt, re.M).group(1)
+            return json.dumps({"items": ["A", "B"], "dimensions": ["speed"], "cells": [
+                {"item": "A", "dimension": "speed", "text": f"A is fast [{first}]."},
+                {"item": "B", "dimension": "speed", "text": "B is slow [E99]."}]}), meta  # E99: invented, must go
         if self.answer_text is not None:
             return self.answer_text, meta
         first = re.search(r"\[(E\d+)\]", prompt)

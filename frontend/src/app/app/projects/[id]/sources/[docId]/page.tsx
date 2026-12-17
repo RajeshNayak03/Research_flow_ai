@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Lock, Minus, Plus, Search } from "lucide-react";
 import { Badge, Button, ButtonLink, Card, Skeleton, StateView, cx, inputCls } from "@/components/ui";
 import { DocStatus } from "@/components/DocStatus";
-import { getDocument } from "@/lib/api";
+import { LOW_OCR, getDocument, pageImageUrl } from "@/lib/api";
 
 function mark(text: string, q: string) {
   if (!q) return text;
@@ -21,6 +21,7 @@ function Viewer() {
   const [zoom, setZoom] = useState(100);
   const [q, setQ] = useState("");
   const [notes, setNotes] = useState("");
+  const [original, setOriginal] = useState(false);
   const target = params.get("passage");
   const start = params.get("start") !== null ? Number(params.get("start")) : null;
   const end = Number(params.get("end"));
@@ -42,6 +43,8 @@ function Viewer() {
   if (!page) return <StateView state={doc.status === "failed" ? "error" : "loading"} action={<ButtonLink href={`/app/projects/${id}/sources`} variant="secondary">Back to sources</ButtonLink>} />;
   const hits = q ? doc.pages.filter((p) => p.passages.some((x) => x.text.toLowerCase().includes(q.toLowerCase()))).map((p) => p.n) : [];
   const outline = [...new Map(doc.pages.flatMap((p, i) => p.passages.map((x) => [x.section, i] as const))).entries()];
+  const regions = doc.regionsByPage[page.n] ?? [];
+  const figureList = doc.pages.flatMap((p, i) => (doc.regionsByPage[p.n] ?? []).filter((r) => r.label).map((r) => ({ ...r, i, n: p.n })));
 
   return (
     <div className="mx-auto grid max-w-7xl gap-6 lg:grid-cols-[220px_1fr_280px]">
@@ -52,6 +55,14 @@ function Viewer() {
             <li key={section}><button onClick={() => setPageIdx(i)} className={cx("w-full rounded-md px-2 py-1.5 text-left hover:bg-surface-2", i === pageIdx && "text-primary")}>{section} <span className="text-xs text-muted">p. {doc.pages[i].n}</span></button></li>
           ))}
         </ul>
+        {figureList.length > 0 && <>
+          <h2 className="mb-2 mt-5 text-xs font-medium uppercase tracking-wider text-muted">Figures, tables and equations</h2>
+          <ul className="flex flex-col gap-0.5 text-sm">
+            {figureList.map((r, k) => (
+              <li key={k}><button onClick={() => setPageIdx(r.i)} className={cx("w-full rounded-md px-2 py-1.5 text-left hover:bg-surface-2", r.i === pageIdx && "text-primary")}>{r.label} <span className="text-xs text-muted">p. {r.n}</span></button></li>
+            ))}
+          </ul>
+        </>}
       </aside>
 
       <section className="order-1 min-w-0 lg:order-2" aria-label="Document">
@@ -63,6 +74,7 @@ function Viewer() {
           <Button variant="secondary" onClick={() => setZoom((z) => Math.max(80, z - 10))} aria-label="Zoom out"><Minus className="size-4" /></Button>
           <span className="w-12 text-center text-sm">{zoom}%</span>
           <Button variant="secondary" onClick={() => setZoom((z) => Math.min(160, z + 10))} aria-label="Zoom in"><Plus className="size-4" /></Button>
+          {doc.hasImage && <Button variant={original ? "primary" : "secondary"} aria-pressed={original} onClick={() => setOriginal((o) => !o)}>Original page</Button>}
           <div className="relative ml-auto">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
             <input aria-label="Search in document" className={cx(inputCls, "w-56 pl-9")} placeholder="Find in document" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -73,6 +85,30 @@ function Viewer() {
         {doc.status === "restricted" && <p className="mb-3 flex items-center gap-2 rounded-lg bg-surface-2 p-3 text-sm"><Lock className="size-4" /> Full text not available. Only metadata was read; nothing from the full text is used as evidence.</p>}
         {doc.status === "failed" && <p className="mb-3 rounded-lg border border-danger/40 p-3 text-sm text-danger">This source failed to process. Fix the file and re-upload, or retry from the Sources list.</p>}
 
+        {doc.ocrByPage[page.n] != null && (
+          <p role="note" className={cx("mb-3 rounded-lg p-3 text-sm", doc.ocrByPage[page.n] < LOW_OCR ? "border border-warn/50 text-warn" : "bg-surface-2 text-ink-2")}>
+            This page is a scanned image, read with OCR at {Math.round(doc.ocrByPage[page.n])}% word confidence.
+            {doc.ocrByPage[page.n] < LOW_OCR ? " Some words may be misread: check quotes against the original file before relying on them." : " Minor misreadings are still possible."}
+          </p>
+        )}
+        {original && (
+          <img src={pageImageUrl(doc.id, page.n)} alt={`Original page ${page.n} of ${doc.title}`} style={{ width: `${zoom}%` }}
+            className="mb-4 max-w-none rounded-md border border-line bg-white shadow-sm" />
+        )}
+        {regions.length > 0 && (
+          <div className="mb-4 grid gap-3 sm:grid-cols-2">
+            {regions.map((r, k) => (
+              <figure key={k} className="rounded-md border border-line bg-surface p-3">
+                {doc.hasImage && (
+                  <img src={pageImageUrl(doc.id, page.n, k)} alt={r.caption || r.label || `${r.kind} on page ${page.n}`} loading="lazy"
+                    className="max-h-64 w-full rounded bg-white object-contain" />
+                )}
+                <figcaption className="mt-2 text-xs text-ink-2">{r.kind === "equation" ? <><span className="font-medium">{r.label}</span> · <code>{r.caption}</code></>
+                  : r.caption || <span className="font-medium capitalize">{r.label || r.kind}</span>}</figcaption>
+              </figure>
+            ))}
+          </div>
+        )}
         <article style={{ fontSize: `${zoom}%` }} className="min-h-[60vh] rounded-md border border-line bg-paper p-8 text-[#1f2328] shadow-sm sm:p-12">
           <p className="mb-6 text-xs uppercase tracking-wider text-[#6b6f76]">Extracted text · page {page.n} · split into the passages used as evidence</p>
           {page.passages.map((p) => (

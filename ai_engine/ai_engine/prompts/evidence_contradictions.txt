@@ -1,0 +1,9 @@
+Do any of these passages, which come from different sources, disagree with each other on a point
+relevant to the question? Only report real disagreements (different numbers, opposite findings or conclusions),
+not differences in topic. {note}
+Return JSON: {{"contradictions": [{{"topic": "<what they disagree on>", "sides": [{{"evidence_id": "E1",
+"position": "<what this source says, short>"}}, ...]}}]}}. Return {{"contradictions": []}} if none.
+
+Question: {q}
+
+{items}

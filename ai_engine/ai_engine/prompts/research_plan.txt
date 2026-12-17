@@ -1,0 +1,2 @@
+Break this research question into 2 to 4 focused sub-questions that together answer it.{extra}
+Return JSON: {{"subquestions": ["..."]}}. Question: {q}

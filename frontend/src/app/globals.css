@@ -1,4 +1,6 @@
 @import "tailwindcss";
+/* The root .gitignore has data/, and Tailwind skips ignored paths, so the Data analysis page needs naming. */
+@source "./app/data";
 
 /* Dark mode follows the `.dark` class set from user preferences (light / dark / system). */
 @custom-variant dark (&:where(.dark, .dark *));

@@ -56,6 +56,20 @@ Data (database, index, uploads) and the BGE models (~3 GB, downloaded on first u
 survive restarts; `docker compose down -v` deletes them. The image uses CPU PyTorch; GPU in Docker is not set up yet,
 so run the backend natively (below) when you need the RTX 3050.
 
+## Public demo link (Cloudflare Tunnel)
+
+Gives the app a free public HTTPS address while your laptop runs it (decision D-15; no Cloudflare account needed):
+
+```bash
+docker compose --profile tunnel up --build -d
+docker compose logs tunnel      # look for https://<random-words>.trycloudflare.com
+```
+
+Before sharing the link, set `COOKIE_SECURE=true` in `backend/.env` (the link is HTTPS) and restart. Anyone with the
+link can sign up and use your Gemini quota and laptop; per-user daily quotas (`QUOTA_*` in `.env.example`) limit that.
+The address changes on every start and works only while the laptop and Docker are on. Stop it with
+`docker compose stop tunnel`.
+
 ## Backups
 
 `backend/backup.py` copies the whole data folder (database, uploads, datasets, search index, research checkpoints) into

@@ -4,6 +4,14 @@ Newest first. Every change to the project folder or repository is listed here.
 
 ## 2026-12-17
 
+### CR-0024 — Public demo link through a Cloudflare quick tunnel (D-15)
+
+Owner chose the Cloudflare tunnel from the laptop for the public demo. `docker compose --profile tunnel up` adds a `cloudflared` container that prints a free `https://….trycloudflare.com` link to the frontend. README "Public demo link" covers `COOKIE_SECURE=true` and the quotas. Not tested from the cloud sandbox (Cloudflare is blocked there).
+
+| Action | File |
+|---|---|
+| Updated | `docker-compose.yml` (`tunnel` profile), `README.md`, `changes/DECISIONS.md` (D-15 approved) |
+
 ### CR-0023 — Security tests and report
 
 Route-table sweeps prove every API route needs a login and refuses another user's ids; tests for prompt injection, cookie flags and SSRF (metadata address, IPv6, numeric hosts, redirects). `docs/SECURITY_REPORT.md` lists controls, evidence and known gaps. Record: `2026-12-17_23_security-tests.md`.

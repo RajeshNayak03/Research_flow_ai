@@ -37,6 +37,10 @@ the Next.js proxy, as it does without Docker.
 by the migrations and the new user stored there; a text upload passed the ClamAV scan and was picked up by the Celery
 worker; the EICAR test file was refused ("the virus scanner found Eicar-Test-Signature").
 
+## Laptop run (2026-12-17)
+
+The owner ran `docker compose up --build` from a fresh clone on the Windows laptop (Docker Desktop): backend healthy, sign-up, projects and research working. The Docker app starts with its own empty database, so projects from the native run don't carry over.
+
 ## Not tested yet
 
 - Tesseract in the image: Debian's package mirror is blocked in this sandbox, so the test image was built without it.

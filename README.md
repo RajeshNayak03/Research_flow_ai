@@ -62,13 +62,13 @@ Gives the app a free public HTTPS address while your laptop runs it (decision D-
 
 ```bash
 docker compose --profile tunnel up --build -d
-docker compose logs tunnel      # look for https://<random-words>.trycloudflare.com
+docker compose --profile tunnel logs tunnel   # look for https://<random-words>.trycloudflare.com
 ```
 
 Before sharing the link, set `COOKIE_SECURE=true` in `backend/.env` (the link is HTTPS) and restart. Anyone with the
 link can sign up and use your Gemini quota and laptop; per-user daily quotas (`QUOTA_*` in `.env.example`) limit that.
 The address changes on every start and works only while the laptop and Docker are on. Stop it with
-`docker compose stop tunnel`.
+`docker compose --profile tunnel stop tunnel`.
 
 ## Backups
 

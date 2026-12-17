@@ -4,6 +4,15 @@ Newest first. Every change to the project folder or repository is listed here.
 
 ## 2026-12-17
 
+### CR-0022 — Backups with a tested restore
+
+`backend/backup.py` backs up and restores the data folder (safe while the app runs); a test restores into a fresh folder and checks the account, project and document come back; a restore drill passed on the Docker stack. Record: `2026-12-17_22_backups.md`.
+
+| Action | From | To |
+|---|---|---|
+| Added | — | `backend/backup.py`, `backend/tests/test_backup.py`, `changes/2026-12-17_22_backups.md` |
+| Updated | `README.md`, `.gitignore`, `.dockerignore` | "Backups" section; backups never committed |
+
 ### CR-0021 — Phase 4: whole app in Docker Compose
 
 Dockerfiles for backend and frontend and a `docker-compose.yml` that starts the app with one command; data and models persist in volumes; Ollama stays on the host by default, or runs in a container with `--profile ollama`. `docker-compose.full.yml` turns on PostgreSQL, the Celery worker, Qdrant server, Neo4j and ClamAV. Record: `2026-12-17_21_docker-compose.md`. Decision D-52.

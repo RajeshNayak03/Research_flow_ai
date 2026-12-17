@@ -56,6 +56,29 @@ Data (database, index, uploads) and the BGE models (~3 GB, downloaded on first u
 survive restarts; `docker compose down -v` deletes them. The image uses CPU PyTorch; GPU in Docker is not set up yet,
 so run the backend natively (below) when you need the RTX 3050.
 
+## Backups
+
+`backend/backup.py` copies the whole data folder (database, uploads, datasets, search index, research checkpoints) into
+one `.tar.gz`. It is safe while the app runs. Restoring is tested in `backend/tests/test_backup.py`.
+
+With Docker, from the folder with `docker-compose.yml` (PowerShell or bash):
+
+```bash
+# back up (app may keep running)
+docker compose run --rm --no-deps -v ${PWD}:/backup backend python backup.py create /backup/researchflow-backup.tar.gz
+# restore (replaces the current data)
+docker compose stop backend
+docker compose run --rm --no-deps -v ${PWD}:/backup backend python backup.py restore /backup/researchflow-backup.tar.gz --force
+docker compose start backend
+```
+
+Without Docker: `cd backend` then `python backup.py create ../researchflow-backup.tar.gz` (restore: stop uvicorn first).
+
+Full stack (`docker-compose.full.yml`): the database lives in PostgreSQL and the index in the Qdrant server, so back up
+those too: `docker compose -f docker-compose.yml -f docker-compose.full.yml exec -T postgres pg_dump -U researchflow -Fc researchflow -f /tmp/db.dump`
+then `docker compose ... cp postgres:/tmp/db.dump .`, and copy the `qdrant` volume while the stack is stopped. Neo4j is a
+projection of the database and needs no backup.
+
 ## Run the backend
 
 See `backend/README.md` (Python 3.11+, Ollama for local models; no Docker needed).

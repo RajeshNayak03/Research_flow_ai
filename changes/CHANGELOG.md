@@ -4,6 +4,10 @@ Newest first. Every change to the project folder or repository is listed here.
 
 ## 2026-12-17
 
+### CR-0025 — Load test, test report, user manual
+
+`backend/loadtest.py`; `docs/TEST_REPORT.md` (all suites, benchmarks, load test: 50 concurrent users, 0 errors); `docs/USER_MANUAL.md`. Record: `2026-12-17_25_phase4-reports.md`.
+
 ### CR-0024 — Public demo link through a Cloudflare quick tunnel (D-15)
 
 Owner chose the Cloudflare tunnel from the laptop for the public demo. `docker compose --profile tunnel up` adds a `cloudflared` container that prints a free `https://….trycloudflare.com` link to the frontend. README "Public demo link" covers `COOKIE_SECURE=true` and the quotas. Not tested from the cloud sandbox (Cloudflare is blocked there).

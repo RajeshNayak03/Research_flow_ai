@@ -4,6 +4,10 @@ Newest first. Every change to the project folder or repository is listed here.
 
 ## 2026-12-17
 
+### CR-0023 — Security tests and report
+
+Route-table sweeps prove every API route needs a login and refuses another user's ids; tests for prompt injection, cookie flags and SSRF (metadata address, IPv6, numeric hosts, redirects). `docs/SECURITY_REPORT.md` lists controls, evidence and known gaps. Record: `2026-12-17_23_security-tests.md`.
+
 ### CR-0022 — Backups with a tested restore
 
 `backend/backup.py` backs up and restores the data folder (safe while the app runs); a test restores into a fresh folder and checks the account, project and document come back; a restore drill passed on the Docker stack. Record: `2026-12-17_22_backups.md`.

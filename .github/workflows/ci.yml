@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # CPU-only torch: the default PyPI wheel pulls ~3 GB of CUDA libraries CI never uses. An extra index, not
+  # --index-url, so torch's own dependencies (filelock, ...) still come from PyPI at their patched versions.
+  PIP_EXTRA_INDEX_URL: https://download.pytorch.org/whl/cpu
+
+jobs:
+  python:
+    name: Python lint, tests and audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            llm_gateway/requirements.txt
+      - name: Install
+        run: |
+          pip install -U pip setuptools
+          pip install -r backend/requirements.txt -r llm_gateway/requirements.txt ruff==0.17.7 pip-audit
+          python -c "import torch; assert torch.version.cuda is None, 'CUDA torch installed'"
+      - name: Ruff (errors and pyflakes; style rules are not enforced)
+        run: ruff check . --select E9,F --config "lint.per-file-ignores = {'__init__.py' = ['F401']}"
+      - name: ai_engine tests
+        if: ${{ !cancelled() }}
+        working-directory: ai_engine
+        env:
+          PYTHONPATH: ${{ github.workspace }}  # one test imports llm_gateway from the repo root
+        run: python -m pytest -q
+      - name: backend tests
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        run: python -m pytest -q
+      - name: llm_gateway and external_apis tests
+        if: ${{ !cancelled() }}
+        run: python -m pytest -q llm_gateway external_apis
+      - name: pip-audit
+        if: ${{ !cancelled() }}
+        run: pip-audit
+
+  benchmark:
+    name: Retrieval benchmark gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: ai_engine/pyproject.toml
+      - name: Install
+        run: |
+          pip install -U pip setuptools
+          pip install -e "ai_engine[models,dev]"
+          python -c "import torch; assert torch.version.cuda is None, 'CUDA torch installed'"
+      - name: Cache BGE-M3
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/huggingface
+          key: hf-bge-m3-v1
+      - name: BM25 and hybrid must not drop below the PR 10 numbers
+        env:
+          PYTHONPATH: ai_engine
+          RF_DEVICE: cpu
+        run: python .github/scripts/benchmark_gate.py
+
+  frontend:
+    name: Frontend typecheck, tests, build and audit
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+        if: ${{ !cancelled() }}
+      - run: npm run build
+        if: ${{ !cancelled() }}
+      - run: npm audit --audit-level=high
+        if: ${{ !cancelled() }}

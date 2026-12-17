@@ -15,6 +15,7 @@ from typing import Annotated, Callable, TypedDict
 from langgraph.graph import END, StateGraph
 from langgraph.types import Send
 
+from .. import config
 from ..llm import complete
 from ..rag.answer import generate, relevant
 from ..rag.citations import claims as split_claims, context_block, cited_ids, label, strip_invalid

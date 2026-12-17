@@ -23,7 +23,7 @@ from pathlib import Path
 from .. import config, prompts
 from ..ingestion import Page, chunk_pages
 from .metrics import mrr, ndcg_at_k, recall_at_k
-from .run_eval import PROJECT, methods
+from .run_eval import PROJECT, check_llm, methods
 
 URL = "https://scifact.s3-us-west-2.amazonaws.com/release/latest/data.tar.gz"
 CACHE = Path.home() / ".cache" / "researchflow" / "scifact"
@@ -131,11 +131,8 @@ def main():
     ap.add_argument("--llm", action="store_true", help="also fact-check each claim against its top-k passages")
     ap.add_argument("--out", type=Path)
     args = ap.parse_args()
-    if args.llm:  # fact_check turns any model error into "verifier failed", so check the gateway imports first
-        try:
-            import llm_gateway  # noqa: F401
-        except ImportError as e:
-            raise SystemExit(f"--llm needs the llm_gateway package: add the repository root to PYTHONPATH ({e})")
+    if args.llm:
+        check_llm()
 
     import torch
 

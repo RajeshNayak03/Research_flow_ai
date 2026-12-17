@@ -14,6 +14,7 @@ import json
 import statistics
 import sys
 import time
+import urllib.request
 from collections import Counter
 from pathlib import Path
 
@@ -128,6 +129,34 @@ def summarize(rows: list[dict]) -> dict:
     return out
 
 
+def check_llm():
+    """Fail fast before --llm: the agents turn any model error into "verifier failed" rows, hiding the cause."""
+    try:
+        import llm_gateway
+    except ImportError as e:
+        if e.name == "llm_gateway":
+            raise SystemExit(f"--llm needs the llm_gateway package: add the repository root to PYTHONPATH ({e})")
+        raise SystemExit(f"--llm: llm_gateway is on the path but its dependency {e.name!r} is missing: "
+                         f"pip install -r llm_gateway/requirements.txt ({e})")
+    from llm_gateway import config as gw
+    route = llm_gateway.targets(private=True, allow_cloud=True)  # the route the benchmarks' calls take
+    local = [t.model for t in route if t.provider == "local" and t.model.startswith("ollama")]
+    if not local:
+        return
+    want = local[0].split("/", 1)[-1]
+    want = want if ":" in want else want + ":latest"
+    try:
+        with urllib.request.urlopen(f"{gw.OLLAMA_BASE.rstrip('/')}/api/tags", timeout=3) as r:
+            have = {m["name"] for m in json.load(r).get("models", [])}
+        problem = None if want in have else f"Ollama at {gw.OLLAMA_BASE} has no model {want!r}: run `ollama pull {want}`"
+    except (OSError, ValueError) as e:
+        problem = f"Ollama is not reachable at {gw.OLLAMA_BASE} ({e}): start it with `ollama serve` or set OLLAMA_BASE"
+    if problem and len(route) == 1:
+        raise SystemExit(f"--llm: {problem}")
+    if problem:  # Gemini is tried first, so the run can still work, but nothing catches a Gemini failure
+        print(f"warning: {problem}; calls that Gemini fails will fail too", file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--corpus", type=Path, default=HERE / "corpus")
@@ -137,11 +166,8 @@ def main():
     ap.add_argument("--llm", action="store_true", help="also answer with each method and score faithfulness")
     ap.add_argument("--out", type=Path, help="write the summary and every per-question row as JSON")
     args = ap.parse_args()
-    if args.llm:  # fact_check turns any model error into "verifier failed", so check the gateway imports first
-        try:
-            import llm_gateway  # noqa: F401
-        except ImportError as e:
-            raise SystemExit(f"--llm needs the llm_gateway package: add the repository root to PYTHONPATH ({e})")
+    if args.llm:
+        check_llm()
 
     import torch
 
